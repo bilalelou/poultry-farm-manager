@@ -4,8 +4,9 @@ import { generateStrategicExpansionPlan } from '@/lib/expansion-calculator';
 import type { Settings } from '@/lib/types';
 import { getDynamicAgeWeeks } from '@/lib/utils';
 
-async function recordServerError(method: string, resource: string | null, err: any) {
+async function recordServerError(method: string, resource: string | null, err: unknown) {
   if (resource === 'systemLogs') return;
+  const errObj = err instanceof Error ? err : null;
   try {
     await prisma.systemLog.create({
       data: {
@@ -13,8 +14,8 @@ async function recordServerError(method: string, resource: string | null, err: a
         level: 'error',
         source: 'api',
         page: `/api/db?resource=${resource || 'unknown'} (${method})`,
-        message: err?.message || 'Unknown server error',
-        details: err?.stack ? String(err.stack).slice(0, 3000) : undefined,
+        message: errObj?.message || String(err || 'Unknown server error'),
+        details: errObj?.stack ? errObj.stack.slice(0, 3000) : undefined,
         resolved: false,
       },
     });
@@ -417,9 +418,9 @@ export async function GET(request: Request) {
       default:
         return NextResponse.json({ error: 'Unknown resource' }, { status: 400 });
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     await recordServerError('GET', resource, err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return NextResponse.json({ error: err instanceof Error ? err.message : 'Unknown error' }, { status: 500 });
   }
 }
 
@@ -550,9 +551,9 @@ export async function POST(request: Request) {
       default:
         return NextResponse.json({ error: 'Unknown resource' }, { status: 400 });
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     await recordServerError('POST', resource, err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return NextResponse.json({ error: err instanceof Error ? err.message : 'Unknown error' }, { status: 500 });
   }
 }
 
@@ -561,7 +562,10 @@ export async function PUT(request: Request) {
   const resource = searchParams.get('resource');
   const id = Number(searchParams.get('id'));
   const body = await request.json();
-  const { id: _id, createdAt: _createdAt, updatedAt: _updatedAt, ...cleanData } = body;
+  const cleanData = { ...body };
+  delete cleanData.id;
+  delete cleanData.createdAt;
+  delete cleanData.updatedAt;
 
   try {
     switch (resource) {
@@ -663,9 +667,9 @@ export async function PUT(request: Request) {
       default:
         return NextResponse.json({ error: 'Unknown resource' }, { status: 400 });
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     await recordServerError('PUT', resource, err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return NextResponse.json({ error: err instanceof Error ? err.message : 'Unknown error' }, { status: 500 });
   }
 }
 
@@ -807,8 +811,8 @@ export async function DELETE(request: Request) {
       default:
         return NextResponse.json({ error: 'Unknown resource' }, { status: 400 });
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     await recordServerError('DELETE', resource, err);
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return NextResponse.json({ error: err instanceof Error ? err.message : 'Unknown error' }, { status: 500 });
   }
 }

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useSyncExternalStore } from 'react';
 import AppShell from '@/components/AppShell';
 import { Card, Badge, LoadingSpinner, ConfirmDialog } from '@/components/ui';
 import { db, getSettings } from '@/lib/db';
@@ -63,15 +63,13 @@ export default function ExpansionPage() {
 
   // Active plan rows & calculated summary
   const [summary, setSummary] = useState<ExpansionSummary | null>(null);
-  const [mounted, setMounted] = useState(false);
-
-  useEffect(() => {
-    setMounted(true);
-    loadAllData();
-  }, []);
+  const mounted = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false
+  );
 
   async function loadAllData() {
-    setLoading(true);
     try {
       const [s, flocks, prods, rears, incs, vals, plans] = await Promise.all([
         getSettings(),
@@ -171,6 +169,17 @@ export default function ExpansionPage() {
       setLoading(false);
     }
   }
+
+  useEffect(() => {
+    let active = true;
+    Promise.resolve().then(() => {
+      if (active) void loadAllData();
+    });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   function selectSavedPlan(plan: ExpansionPlan, farmBase?: FarmBaseline) {
     const base = farmBase || baseline;
@@ -847,7 +856,7 @@ export default function ExpansionPage() {
                       <XAxis dataKey="month" tick={{ fontSize: 11 }} />
                       <YAxis yAxisId="left" tick={{ fontSize: 11 }} />
                       <YAxis yAxisId="right" orientation="right" tick={{ fontSize: 11 }} />
-                      <Tooltip formatter={(v: any, name: any) => name === 'القطيع البياض' ? `${v} دجاجة` : formatCurrency(Number(v) || 0, sym)} />
+                      <Tooltip formatter={(v, name) => name === 'القطيع البياض' ? `${v} دجاجة` : formatCurrency(Number(v) || 0, sym)} />
                       <Legend />
                       <ReferenceLine yAxisId="left" y={targetMonthlyProfit} stroke="#10b981" strokeDasharray="4 4" label="الهدف 5000" />
                       <Line yAxisId="left" type="monotone" dataKey="monthlyProfit" name="صافي الربح الشهري" stroke="#10b981" strokeWidth={3} />
@@ -869,7 +878,7 @@ export default function ExpansionPage() {
                       <CartesianGrid strokeDasharray="3 3" />
                       <XAxis dataKey="month" tick={{ fontSize: 11 }} />
                       <YAxis tick={{ fontSize: 11 }} />
-                      <Tooltip formatter={(v: any) => formatCurrency(Number(v) || 0, sym)} />
+                      <Tooltip formatter={(v) => formatCurrency(Number(v) || 0, sym)} />
                       <Legend />
                       <Bar dataKey="revenue" name="المداخيل (بيض + ديوك)" fill="#10b981" radius={[4, 4, 0, 0]} />
                       <Bar dataKey="costs" name="التكاليف (علف بياض + تربية)" fill="#ef4444" radius={[4, 4, 0, 0]} />

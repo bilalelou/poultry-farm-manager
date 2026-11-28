@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useSyncExternalStore } from 'react';
 import AppShell from '@/components/AppShell';
 import { Card, KPICard, Modal, ProgressBar, LoadingSpinner } from '@/components/ui';
 import { db, getSettings } from '@/lib/db';
@@ -61,10 +61,13 @@ export default function DashboardPage() {
   const [showExpenseModal, setShowExpenseModal] = useState(false);
   const [eggForm, setEggForm] = useState({ date: todayISO(), activeHenCount: 0, dailyMortality: 0, totalEggsCollected: 0, brokenEggs: 0, incubatorEggs: 0, personalUse: 0 });
   const [expenseForm, setExpenseForm] = useState({ date: todayISO(), category: 'feed' as const, description: '', quantity: 1, unitPrice: 0 });
-  const [mounted, setMounted] = useState(false);
+  const mounted = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false
+  );
 
   useEffect(() => {
-    setMounted(true);
     loadData();
   }, []);
 
@@ -308,7 +311,6 @@ export default function DashboardPage() {
 
   const netProfit = totalRevenue - totalExpenses;
   const profitMargin = totalRevenue > 0 ? (netProfit / totalRevenue) * 100 : 0;
-  const costPerEgg = totalEggsProduced > 0 ? totalExpenses / totalEggsProduced : 0;
   const profitPerEgg = totalEggsProduced > 0 ? netProfit / totalEggsProduced : 0;
   const breakEvenEggs = profitPerEgg > 0 ? Math.ceil(foundationExpenses / profitPerEgg) : 0;
   const sym = settings?.currencySymbol || 'د.م';
@@ -435,7 +437,7 @@ export default function DashboardPage() {
                   <CartesianGrid strokeDasharray="3 3" />
                   <XAxis dataKey="month" tick={{ fontSize: 12 }} />
                   <YAxis tick={{ fontSize: 12 }} />
-                  <Tooltip formatter={(v: any) => formatCurrency(Number(v) || 0, sym)} />
+                  <Tooltip formatter={(v) => formatCurrency(Number(v) || 0, sym)} />
                   <Legend />
                   <Bar dataKey="revenue" name="المداخيل" fill="#2563eb" radius={[4, 4, 0, 0]} />
                   <Bar dataKey="expenses" name="المصاريف" fill="#ef4444" radius={[4, 4, 0, 0]} />
@@ -458,7 +460,7 @@ export default function DashboardPage() {
                   <CartesianGrid strokeDasharray="3 3" />
                   <XAxis dataKey="date" tick={{ fontSize: 11 }} />
                   <YAxis domain={[0, 100]} tick={{ fontSize: 12 }} />
-                  <Tooltip formatter={(v: any) => `${v}%`} />
+                  <Tooltip formatter={(v) => `${v}%`} />
                   <Line type="monotone" dataKey="rate" name="نسبة الإنتاج" stroke="#2563eb" strokeWidth={2} dot={{ r: 3 }} />
                 </LineChart>
               </ResponsiveContainer>
@@ -481,7 +483,7 @@ export default function DashboardPage() {
                         <Cell key={i} fill={CHART_COLORS[i % CHART_COLORS.length]} />
                       ))}
                     </Pie>
-                    <Tooltip formatter={(v: any) => formatCurrency(Number(v) || 0, sym)} />
+                    <Tooltip formatter={(v) => formatCurrency(Number(v) || 0, sym)} />
                   </PieChart>
                 </ResponsiveContainer>
               ) : (
@@ -525,7 +527,7 @@ export default function DashboardPage() {
                           <Cell key={i} fill={CHART_COLORS[(i + 3) % CHART_COLORS.length]} />
                         ))}
                       </Pie>
-                      <Tooltip formatter={(v: any) => formatCurrency(Number(v) || 0, sym)} />
+                      <Tooltip formatter={(v) => formatCurrency(Number(v) || 0, sym)} />
                     </PieChart>
                   </ResponsiveContainer>
                 ) : (

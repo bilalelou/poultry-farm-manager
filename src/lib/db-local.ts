@@ -105,7 +105,7 @@ export async function updateSettings(updates: Partial<Settings>): Promise<void> 
 
 // حساب إجمالي المداخيل
 export async function getTotalRevenue(startDate?: string, endDate?: string): Promise<number> {
-  let query = db.sales.toCollection();
+  const query = db.sales.toCollection();
   const sales = await query.toArray();
   return sales
     .filter(s => {

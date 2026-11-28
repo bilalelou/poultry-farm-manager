@@ -125,7 +125,7 @@ export default function CooperativeDocuments({ profile, members }: CooperativeDo
   const [previewDoc, setPreviewDoc] = useState<{ id: string; title: string; html: string } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  function updateFounder(id: number, field: keyof FounderItem, value: any) {
+  function updateFounder(id: number, field: keyof FounderItem, value: string | number) {
     setFounders(prev =>
       prev.map(f => {
         if (f.id === id) {

@@ -98,11 +98,27 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem('dismissed_farm_alerts') || '[]');
-      if (Array.isArray(saved)) setDismissedIds(saved);
-    } catch {}
-    refreshAlerts();
+    let active = true;
+    async function syncAlertsAndDismissed() {
+      setLoadingAlerts(true);
+      try {
+        const list = await computeFarmAlerts();
+        if (!active) return;
+        try {
+          const saved = JSON.parse(localStorage.getItem('dismissed_farm_alerts') || '[]');
+          if (Array.isArray(saved)) setDismissedIds(saved);
+        } catch {}
+        setAlerts(list);
+      } catch (err) {
+        console.error('Error loading alerts:', err);
+      } finally {
+        if (active) setLoadingAlerts(false);
+      }
+    }
+    syncAlertsAndDismissed();
+    return () => {
+      active = false;
+    };
   }, [pathname]);
 
   useEffect(() => {

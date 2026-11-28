@@ -74,7 +74,13 @@ vi.mock('../logger', () => ({
   }),
 }));
 
-import { applyDailyMortalityToFlock, getActiveLayingHensFromFlock } from '../flock-sync';
+import {
+  adjustFlockLayerCount,
+  applyDailyMortalityToFlock,
+  computeProductionMetrics,
+  getActiveLayingHensFromFlock,
+  mergeDailyProductionRecords,
+} from '../flock-sync';
 import { checkAndRunAutoTransfers, transferRearingBatchToProduction } from '../transfer-helpers';
 
 describe('flock-sync & transfer-helpers — مزامنة القطيع والنقل التلقائي', () => {
@@ -168,6 +174,72 @@ describe('flock-sync & transfer-helpers — مزامنة القطيع والنق
       await applyDailyMortalityToFlock(0, '2026-11-28');
       expect(mockState.flockGroups[0].femalesCount).toBe(10);
       expect(mockState.flockMovements).toHaveLength(0);
+    });
+
+    it('يعيد عدد الدجاج عند إنقاص النفوق أو حذف سجل الإنتاج (delta سالب) ويوثق حركة addition', async () => {
+      mockState.flockGroups = [
+        {
+          id: 1,
+          name: 'القطيع البياض الرئيسي',
+          category: 'layers',
+          breed: 'بلدي',
+          headCount: 13,
+          malesCount: 5,
+          femalesCount: 8,
+          ageWeeks: 28,
+          housing: 'عنبر 1',
+          healthStatus: 'ممتازة',
+        },
+      ];
+
+      // استرجاع دجاجتين بعد حذف سجل أو إنقاص النفوق من 3 إلى 1 (delta = -2)
+      await adjustFlockLayerCount(-2, '2026-11-28', 'استرجاع عدد الدجاج بعد حذف سجل الإنتاج');
+
+      expect(mockState.flockGroups[0].femalesCount).toBe(10);
+      expect(mockState.flockGroups[0].headCount).toBe(15);
+      expect(mockState.flockMovements).toHaveLength(1);
+      expect(mockState.flockMovements[0]).toMatchObject({
+        movementType: 'addition',
+        femalesCount: 2,
+        totalCount: 2,
+        date: '2026-11-28',
+      });
+    });
+
+    it('يدمج إدخالين لنفس اليوم دون استبدال البيانات السابقة ويحسب صافي البيع والنسبة بدقة', () => {
+      const existing: DailyProduction = {
+        id: 5,
+        date: '2026-11-28',
+        activeHenCount: 10,
+        dailyMortality: 1,
+        totalEggsCollected: 5,
+        brokenEggs: 1,
+        incubatorEggs: 0,
+        personalUse: 1,
+        netSaleableEggs: 3,
+        productionRate: 50,
+      };
+
+      const merged = mergeDailyProductionRecords(existing, {
+        activeHenCount: 10,
+        dailyMortality: 1,
+        totalEggsCollected: 4,
+        brokenEggs: 0,
+        incubatorEggs: 2,
+        personalUse: 0,
+      });
+
+      expect(merged.dailyMortality).toBe(2);
+      expect(merged.totalEggsCollected).toBe(9);
+      expect(merged.brokenEggs).toBe(1);
+      expect(merged.incubatorEggs).toBe(2);
+      expect(merged.personalUse).toBe(1);
+      // صافي البيع: 9 - (1 + 2 + 1) = 5
+      expect(merged.netSaleableEggs).toBe(5);
+      expect(merged.productionRate).toBe(90);
+
+      const zeroMetrics = computeProductionMetrics(0, 5, 10, 0, 0);
+      expect(zeroMetrics).toEqual({ netSaleableEggs: 0, productionRate: 0 });
     });
   });
 

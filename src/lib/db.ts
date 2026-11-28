@@ -57,72 +57,103 @@ async function fetchApi<T>(resource: string, options?: RequestInit): Promise<T> 
   return res.json();
 }
 
-function createTableHandler<T extends { id?: number }>(resource: string, localTable: any) {
+type TableRecordInput<T> = {
+  [K in keyof T]?: NonNullable<T[K]> extends Array<infer U>
+    ? Array<{ [P in keyof U]?: U[P] | null }>
+    : T[K] | null;
+};
+
+interface DexieTableLike<T> {
+  toArray: () => Promise<T[]>;
+  get?: (id: never) => Promise<T | undefined>;
+  add?: (data: never) => Promise<unknown>;
+  bulkAdd?: (dataArr: never[]) => Promise<unknown>;
+  update?: (id: never, data: never) => Promise<unknown>;
+  delete?: (id: never) => Promise<unknown>;
+  clear?: () => Promise<unknown>;
+  count: () => Promise<number>;
+  orderBy?: (key: string) => {
+    reverse: () => { toArray: () => Promise<T[]> };
+    toArray: () => Promise<T[]>;
+  };
+  where?: (key: string) => {
+    equals: (val: never) => {
+      sortBy: (sortKey: string) => Promise<T[]>;
+      delete: () => Promise<unknown>;
+    };
+  };
+  toCollection?: () => { first: () => Promise<T | undefined> };
+}
+
+function createTableHandler<T extends { id?: number }>(resource: string, localTable: DexieTableLike<T>) {
   return {
     toArray: async (): Promise<T[]> => {
       try {
         return await fetchApi<T[]>(resource);
-      } catch (e) {
+      } catch {
         return await localTable.toArray();
       }
     },
     get: async (id: number | string): Promise<T | undefined> => {
       try {
         const all = await fetchApi<T[]>(resource);
-        return all.find((item: any) => item.id === Number(id) || (typeof id === 'string' && (item.batchCode === id || item.name === id)));
-      } catch (e) {
-        return await localTable.get(id as any);
+        return all.find((item) => {
+          const rec = item as T & { batchCode?: string; name?: string };
+          return rec.id === Number(id) || (typeof id === 'string' && (rec.batchCode === id || rec.name === id));
+        });
+      } catch {
+        return localTable.get ? await localTable.get(id as never) : undefined;
       }
     },
-    add: async (data: any): Promise<any> => {
+    add: async (data: TableRecordInput<T>): Promise<number> => {
       try {
         const created = await fetchApi<T>(resource, {
           method: 'POST',
           body: JSON.stringify(data),
         });
-        return (created as any).id;
-      } catch (e) {
-        return await localTable.add(data);
+        return created.id ?? 0;
+      } catch {
+        return localTable.add ? Number(await localTable.add(data as never)) || 0 : 0;
       }
     },
-    bulkAdd: async (dataArr: any[]): Promise<any> => {
+    bulkAdd: async (dataArr: Array<TableRecordInput<T>>): Promise<unknown> => {
       for (const item of dataArr) {
         await fetchApi(resource, {
           method: 'POST',
           body: JSON.stringify(item),
         }).catch(() => {});
       }
-      return localTable.bulkAdd ? localTable.bulkAdd(dataArr).catch(() => {}) : undefined;
+      return localTable.bulkAdd ? localTable.bulkAdd(dataArr as never[]).catch(() => {}) : undefined;
     },
-    update: async (id: number | undefined, data: any): Promise<any> => {
+    update: async (id: number | undefined, data: TableRecordInput<T>): Promise<unknown> => {
       if (id === undefined) return;
       try {
         return await fetchApi(`${resource}&id=${id}`, {
           method: 'PUT',
           body: JSON.stringify(data),
         });
-      } catch (e) {
-        return await localTable.update(id, data);
+      } catch {
+        return localTable.update ? await localTable.update(id as never, data as never) : undefined;
       }
     },
-    delete: async (id: number): Promise<any> => {
+    delete: async (id: number): Promise<unknown> => {
       try {
         return await fetchApi(`${resource}&id=${id}`, { method: 'DELETE' });
-      } catch (e) {
-        return await localTable.delete(id);
+      } catch {
+        return localTable.delete ? await localTable.delete(id as never) : undefined;
       }
     },
-    clear: async (): Promise<any> => {
+    clear: async (): Promise<unknown> => {
       try {
         await fetchApi(`${resource}&clear=true`, { method: 'DELETE' });
-      } catch (e) {}
+      } catch {}
       return localTable.clear ? localTable.clear() : Promise.resolve();
     },
     count: async (): Promise<number> => {
       try {
         const all = await fetchApi<T[]>(resource);
         return all.length;
-      } catch (e) {
+      } catch {
         return await localTable.count();
       }
     },
@@ -131,44 +162,54 @@ function createTableHandler<T extends { id?: number }>(resource: string, localTa
         toArray: async (): Promise<T[]> => {
           try {
             const all = await fetchApi<T[]>(resource);
-            return all.sort((a: any, b: any) => (b[key] > a[key] ? 1 : -1));
-          } catch (e) {
-            return await localTable.orderBy(key).reverse().toArray();
+            return all.sort((a, b) => {
+              const av = (a as Record<string, unknown>)[key];
+              const bv = (b as Record<string, unknown>)[key];
+              return String(bv ?? '') > String(av ?? '') ? 1 : -1;
+            });
+          } catch {
+            return localTable.orderBy ? await localTable.orderBy(key).reverse().toArray() : [];
           }
         },
       }),
       toArray: async (): Promise<T[]> => {
         try {
           const all = await fetchApi<T[]>(resource);
-          return all.sort((a: any, b: any) => (a[key] > b[key] ? 1 : -1));
-        } catch (e) {
-          return await localTable.orderBy(key).toArray();
+          return all.sort((a, b) => {
+            const av = (a as Record<string, unknown>)[key];
+            const bv = (b as Record<string, unknown>)[key];
+            return String(av ?? '') > String(bv ?? '') ? 1 : -1;
+          });
+        } catch {
+          return localTable.orderBy ? await localTable.orderBy(key).toArray() : [];
         }
       },
     }),
     where: (key: string) => ({
-      equals: (val: any) => ({
+      equals: (val: unknown) => ({
         sortBy: async (sortKey: string): Promise<T[]> => {
           try {
             return await fetchApi<T[]>(`${resource}&${key}=${val}`);
-          } catch (e) {
-            return await localTable.where(key).equals(val).sortBy(sortKey);
+          } catch {
+            return localTable.where ? await localTable.where(key).equals(val as never).sortBy(sortKey) : [];
           }
         },
-        delete: async (): Promise<any> => {
+        delete: async (): Promise<unknown> => {
           try {
-            return await localTable.where(key).equals(val).delete();
-          } catch (e) {}
+            return localTable.where ? await localTable.where(key).equals(val as never).delete() : undefined;
+          } catch {
+            return undefined;
+          }
         },
       }),
     }),
     toCollection: () => ({
       first: async (): Promise<T | undefined> => {
         try {
-          const res = await fetchApi<any>(resource);
+          const res = await fetchApi<T | T[]>(resource);
           return Array.isArray(res) ? res[0] : res;
-        } catch (e) {
-          return await localTable.toCollection().first();
+        } catch {
+          return localTable.toCollection ? await localTable.toCollection().first() : undefined;
         }
       },
     }),

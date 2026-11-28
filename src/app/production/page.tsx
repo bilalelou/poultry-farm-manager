@@ -6,7 +6,7 @@ import { Card, Badge, Modal, LoadingSpinner, ConfirmDialog } from '@/components/
 import { db, getSettings, updateSettings } from '@/lib/db';
 import type { DailyProduction, Sale, Settings, SaleType, Customer, DebtPayment, PaymentStatus, FlockGroup } from '@/lib/types';
 import { SALE_TYPE_LABELS, PAYMENT_STATUS_LABELS, COOP_PAYMENT_LABELS } from '@/lib/types';
-import { getActiveLayingHensFromFlock, applyDailyMortalityToFlock } from '@/lib/flock-sync';
+import { getActiveLayingHensFromFlock, adjustFlockLayerCount, computeProductionMetrics, mergeDailyProductionRecords } from '@/lib/flock-sync';
 import { formatCurrency, formatPercent, formatNumber, formatDate, todayISO, getMonthKey, cn } from '@/lib/utils';
 import { Egg, ShoppingCart, Plus, Edit2, Trash2, CheckCircle2, PackageCheck, Users, HandCoins, Phone, MapPin, AlertCircle } from 'lucide-react';
 
@@ -36,6 +36,8 @@ export default function ProductionPage() {
   const [editingProdId, setEditingProdId] = useState<number | null>(null);
   const [showProdEditModal, setShowProdEditModal] = useState(false);
   const [deleteProdId, setDeleteProdId] = useState<number | null>(null);
+  const [duplicateProdConflict, setDuplicateProdConflict] = useState<DailyProduction | null>(null);
+  const [prodDateError, setProdDateError] = useState<string | null>(null);
 
   // Sales state
   const [sales, setSales] = useState<Sale[]>([]);
@@ -114,33 +116,111 @@ export default function ProductionPage() {
   }
 
   // --- Production Actions ---
+  function resetQuickProdForm() {
+    setProdForm(prev => ({
+      ...prev,
+      date: todayISO(),
+      dailyMortality: 0,
+      totalEggsCollected: 0,
+      brokenEggs: 0,
+      incubatorEggs: 0,
+      personalUse: 0,
+    }));
+  }
+
+  function closeEditProdModal() {
+    setShowProdEditModal(false);
+    setEditingProdId(null);
+    setProdDateError(null);
+    resetQuickProdForm();
+  }
+
   async function saveProduction() {
-    const net = prodForm.totalEggsCollected - prodForm.brokenEggs - prodForm.incubatorEggs - prodForm.personalUse;
-    const rate = prodForm.activeHenCount > 0 ? (prodForm.totalEggsCollected / prodForm.activeHenCount) * 100 : 0;
-    
+    setProdDateError(null);
+    const { netSaleableEggs, productionRate } = computeProductionMetrics(
+      prodForm.activeHenCount,
+      prodForm.totalEggsCollected,
+      prodForm.brokenEggs,
+      prodForm.incubatorEggs,
+      prodForm.personalUse
+    );
+
     if (editingProdId) {
+      const dateCollision = productions.find(p => p.date === prodForm.date && p.id !== editingProdId);
+      if (dateCollision) {
+        setProdDateError(`يوجد بالفعل سجل إنتاج مسجل بتاريخ ${prodForm.date}. اختر تاريخاً مختلفاً أو عدّل ذلك السجل.`);
+        return;
+      }
+
+      const oldProd = productions.find(p => p.id === editingProdId);
       await db.dailyProduction.update(editingProdId, {
         ...prodForm,
-        netSaleableEggs: Math.max(0, net),
-        productionRate: Math.round(rate * 10) / 10,
+        netSaleableEggs,
+        productionRate,
       });
-      setShowProdEditModal(false);
-      setEditingProdId(null);
-    } else {
-      await db.dailyProduction.add({
-        ...prodForm,
-        netSaleableEggs: Math.max(0, net),
-        productionRate: Math.round(rate * 10) / 10,
-      });
-      if (prodForm.dailyMortality > 0) {
-        await applyDailyMortalityToFlock(prodForm.dailyMortality, prodForm.date, 'نفوق مسجل من صفحة الإنتاج اليومي');
+
+      const mortalityDelta = (prodForm.dailyMortality || 0) - (oldProd?.dailyMortality || 0);
+      if (mortalityDelta !== 0) {
+        await adjustFlockLayerCount(
+          mortalityDelta,
+          prodForm.date,
+          mortalityDelta > 0
+            ? 'زيادة نفوق بعد تعديل سجل الإنتاج اليومي'
+            : 'استرجاع وتصحيح عدد الدجاج بعد تعديل النفوق في الإنتاج اليومي'
+        );
       }
-      setProdForm(prev => ({ ...prev, date: todayISO(), dailyMortality: 0, totalEggsCollected: 0, brokenEggs: 0, incubatorEggs: 0, personalUse: 0 }));
+
+      closeEditProdModal();
+      await loadData();
+      return;
     }
-    loadData();
+
+    // حماية ضد الكتابة فوق سجل موجود لنفس التاريخ دون علم المستخدم
+    const existingForDate = productions.find(p => p.date === prodForm.date);
+    if (existingForDate) {
+      setDuplicateProdConflict(existingForDate);
+      return;
+    }
+
+    await db.dailyProduction.add({
+      ...prodForm,
+      netSaleableEggs,
+      productionRate,
+    });
+    if (prodForm.dailyMortality > 0) {
+      await adjustFlockLayerCount(prodForm.dailyMortality, prodForm.date, 'نفوق مسجل من صفحة الإنتاج اليومي');
+    }
+    resetQuickProdForm();
+    await loadData();
+  }
+
+  async function mergeDuplicateProduction() {
+    if (!duplicateProdConflict?.id) return;
+    const merged = mergeDailyProductionRecords(duplicateProdConflict, prodForm);
+    await db.dailyProduction.update(duplicateProdConflict.id, merged);
+
+    if (prodForm.dailyMortality > 0) {
+      await adjustFlockLayerCount(
+        prodForm.dailyMortality,
+        duplicateProdConflict.date,
+        'نفوق إضافي مدمج مع سجل الإنتاج اليومي'
+      );
+    }
+
+    setDuplicateProdConflict(null);
+    resetQuickProdForm();
+    await loadData();
+  }
+
+  function editDuplicateProduction() {
+    if (!duplicateProdConflict) return;
+    const target = duplicateProdConflict;
+    setDuplicateProdConflict(null);
+    openEditProdModal(target);
   }
 
   function openEditProdModal(prod: DailyProduction) {
+    setProdDateError(null);
     setEditingProdId(prod.id || null);
     setProdForm({
       date: prod.date,
@@ -156,9 +236,17 @@ export default function ProductionPage() {
 
   async function confirmDeleteProd() {
     if (deleteProdId) {
+      const targetProd = productions.find(p => p.id === deleteProdId);
       await db.dailyProduction.delete(deleteProdId);
+      if (targetProd && targetProd.dailyMortality > 0) {
+        await adjustFlockLayerCount(
+          -targetProd.dailyMortality,
+          targetProd.date,
+          'استرجاع عدد الدجاج بعد حذف سجل الإنتاج اليومي'
+        );
+      }
       setDeleteProdId(null);
-      loadData();
+      await loadData();
     }
   }
 
@@ -781,7 +869,7 @@ export default function ProductionPage() {
           </Card>
 
           {/* Edit Production Modal */}
-          <Modal isOpen={showProdEditModal} onClose={() => setShowProdEditModal(false)} title="تعديل سجل الإنتاج اليومي" size="md">
+          <Modal isOpen={showProdEditModal} onClose={closeEditProdModal} title="تعديل سجل الإنتاج اليومي" size="md">
             <div className="grid grid-cols-2 gap-4">
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">التاريخ</label>
@@ -819,8 +907,14 @@ export default function ProductionPage() {
                 </div>
               </div>
             </div>
+            {prodDateError && (
+              <p className="mt-3 text-sm text-red-600 font-medium flex items-center gap-1.5">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                {prodDateError}
+              </p>
+            )}
             <div className="flex gap-3 pt-4">
-              <button onClick={() => setShowProdEditModal(false)} className="flex-1 py-3 border border-slate-300 text-slate-700 rounded-xl font-bold hover:bg-slate-50 transition">
+              <button onClick={closeEditProdModal} className="flex-1 py-3 border border-slate-300 text-slate-700 rounded-xl font-bold hover:bg-slate-50 transition">
                 إلغاء
               </button>
               <button onClick={saveProduction} className="flex-1 py-3 bg-blue-600 text-white rounded-xl font-bold hover:bg-blue-700 transition">
@@ -829,13 +923,62 @@ export default function ProductionPage() {
             </div>
           </Modal>
 
+          {/* Same-Day Production Duplicate Warning Modal */}
+          <Modal
+            isOpen={duplicateProdConflict !== null}
+            onClose={() => setDuplicateProdConflict(null)}
+            title="تنبيه: يوجد سجل إنتاج لهذا التاريخ"
+            size="md"
+          >
+            {duplicateProdConflict && (
+              <div className="space-y-4">
+                <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5 text-sm text-amber-900">
+                  <p className="font-bold mb-1">
+                    تاريخ {duplicateProdConflict.date} مسجل مسبقاً في الجدول:
+                  </p>
+                  <p className="text-xs text-amber-800">
+                    السجل الحالي: <strong>{duplicateProdConflict.totalEggsCollected}</strong> بيضة، النفوق:{' '}
+                    <strong>{duplicateProdConflict.dailyMortality}</strong> طير
+                  </p>
+                  <p className="text-xs text-amber-800 mt-1">
+                    الإدخال الجديد: <strong>{prodForm.totalEggsCollected}</strong> بيضة، النفوق:{' '}
+                    <strong>{prodForm.dailyMortality}</strong> طير
+                  </p>
+                </div>
+                <p className="text-sm text-slate-600">
+                  لحماية بياناتك من الاستبدال عن طريق الخطأ، اختر هل تريد جمع الأرقام الجديدة مع سجل اليوم أم فتح السجل لتعديله:
+                </p>
+                <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+                  <button
+                    onClick={() => setDuplicateProdConflict(null)}
+                    className="sm:flex-1 py-2.5 px-3 border border-slate-300 text-slate-700 rounded-xl text-sm font-bold hover:bg-slate-50 transition"
+                  >
+                    إلغاء
+                  </button>
+                  <button
+                    onClick={editDuplicateProduction}
+                    className="sm:flex-1 py-2.5 px-3 border border-blue-300 bg-blue-50 text-blue-700 rounded-xl text-sm font-bold hover:bg-blue-100 transition"
+                  >
+                    تعديل السجل الموجود
+                  </button>
+                  <button
+                    onClick={mergeDuplicateProduction}
+                    className="sm:flex-1 py-2.5 px-3 bg-emerald-600 text-white rounded-xl text-sm font-bold hover:bg-emerald-700 transition"
+                  >
+                    جمع مع سجل اليوم ✓
+                  </button>
+                </div>
+              </div>
+            )}
+          </Modal>
+
           {/* Delete Production Confirm */}
           <ConfirmDialog
             isOpen={deleteProdId !== null}
             onClose={() => setDeleteProdId(null)}
             onConfirm={confirmDeleteProd}
             title="حذف سجل الإنتاج"
-            message="هل أنت متأكد من رغبتك في حذف هذا السجل اليومي؟ سيتم تحديث الحسابات تلقائياً."
+            message="هل أنت متأكد من رغبتك في حذف هذا السجل اليومي؟ سيتم استرجاع أي نفوق مسجل فيه إلى القطيع وتحديث الحسابات تلقائياً."
             confirmLabel="حذف"
             confirmColor="red"
           />
