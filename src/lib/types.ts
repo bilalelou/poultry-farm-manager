@@ -454,6 +454,37 @@ export type CoopTxCategory = 'shares' | 'feed' | 'equipment' | 'eggs' | 'subsidy
 export type CoopPaymentMethod = 'cash' | 'bank' | 'check';
 export type CoopMeetingType = 'general_ordinary' | 'general_extraordinary' | 'board_meeting';
 
+export interface FounderMemberItem {
+  id: number;
+  fullName: string;
+  cin: string;
+  address: string;
+  shares: number;
+  subscribedAmount: number;
+  paidAmount: number;
+  role: string;
+}
+
+export interface CoopFoundingDocsConfig {
+  coopName?: string;
+  managerName?: string;
+  managerCin?: string;
+  managerMandate?: string;
+  assemblyDate?: string;
+  assemblyDay?: string;
+  assemblyTimeStart?: string;
+  assemblyTimeEnd?: string;
+  cityPlace?: string;
+  headquartersAddress?: string;
+  ownerName?: string;
+  ownerCin?: string;
+  ownerAddress?: string;
+  totalCapital?: number;
+  totalShares?: number;
+  shareValue?: number;
+  founders?: FounderMemberItem[];
+}
+
 export interface CooperativeProfile {
   id?: number;
   name: string;
@@ -465,6 +496,7 @@ export interface CooperativeProfile {
   shareUnitValue: number;
   legalReserveRate: number;
   notes?: string;
+  foundingDocsConfig?: CoopFoundingDocsConfig | null;
   updatedAt?: string;
 }
 

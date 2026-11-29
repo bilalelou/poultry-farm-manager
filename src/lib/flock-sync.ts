@@ -3,7 +3,63 @@
 // ============================================================
 
 import { db } from './db';
-import type { DailyProduction, FlockGroup } from './types';
+import type { DailyProduction, FlockGroup, Sale, UnitType } from './types';
+
+export interface EggInventorySummary {
+  totalNetSaleableEggs: number;
+  totalSoldEggsUnits: number;
+  currentEggsStock: number;
+  availableTrays: number;
+  availableLooseEggs: number;
+  estimatedValue: number;
+}
+
+/**
+ * تحويل كمية البيع إلى عدد بيضات (الصينية = 30 بيضة)
+ */
+export function toEggUnits(quantity: number, unitType: UnitType): number {
+  const safeQty = Number.isFinite(quantity) && quantity > 0 ? quantity : 0;
+  return unitType === 'tray' ? safeQty * 30 : safeQty;
+}
+
+/**
+ * حساب ملخص مخزون البيض المتوفر للبيع بعد خصم جميع المبيعات (كاملة وجزئية)
+ */
+export function computeEggInventorySummary(
+  productions: Array<Pick<DailyProduction, 'netSaleableEggs'>>,
+  sales: Array<Pick<Sale, 'type' | 'quantity' | 'unitType'>>,
+  eggUnitPrice: number = 1.5
+): EggInventorySummary {
+  const totalNetSaleableEggs = productions.reduce((sum, p) => sum + Math.max(0, p.netSaleableEggs || 0), 0);
+  const totalSoldEggsUnits = sales
+    .filter(s => s.type === 'eggs')
+    .reduce((sum, s) => sum + toEggUnits(s.quantity, s.unitType), 0);
+  const currentEggsStock = Math.max(0, totalNetSaleableEggs - totalSoldEggsUnits);
+  return {
+    totalNetSaleableEggs,
+    totalSoldEggsUnits,
+    currentEggsStock,
+    availableTrays: Math.floor(currentEggsStock / 30),
+    availableLooseEggs: currentEggsStock % 30,
+    estimatedValue: Math.round(currentEggsStock * eggUnitPrice * 100) / 100,
+  };
+}
+
+/**
+ * معاينة أثر بيع كمية محددة (جزئية أو كاملة) على المخزون المتوفر
+ */
+export function previewEggSaleDeduction(
+  currentStock: number,
+  quantity: number,
+  unitType: UnitType
+): { eggsToDeduct: number; remainingStock: number; exceedsStock: boolean } {
+  const eggsToDeduct = toEggUnits(quantity, unitType);
+  return {
+    eggsToDeduct,
+    remainingStock: Math.max(0, currentStock - eggsToDeduct),
+    exceedsStock: eggsToDeduct > currentStock,
+  };
+}
 
 /**
  * حساب صافي البيض القابل للبيع ونسبة الإنتاج اليومية بدقة

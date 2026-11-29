@@ -77,9 +77,11 @@ vi.mock('../logger', () => ({
 import {
   adjustFlockLayerCount,
   applyDailyMortalityToFlock,
+  computeEggInventorySummary,
   computeProductionMetrics,
   getActiveLayingHensFromFlock,
   mergeDailyProductionRecords,
+  previewEggSaleDeduction,
 } from '../flock-sync';
 import { checkAndRunAutoTransfers, transferRearingBatchToProduction } from '../transfer-helpers';
 
@@ -240,6 +242,46 @@ describe('flock-sync & transfer-helpers — مزامنة القطيع والنق
 
       const zeroMetrics = computeProductionMetrics(0, 5, 10, 0, 0);
       expect(zeroMetrics).toEqual({ netSaleableEggs: 0, productionRate: 0 });
+    });
+
+    it('يحسب مخزون البيض وينقص الكمية بدقة عند البيع الجزئي (مثل بيع 20 بيضة فقط)', () => {
+      const productions = [{ netSaleableEggs: 35 }, { netSaleableEggs: 30 }]; // إجمالي 65 بيضة صالحة للبيع
+      const initialSummary = computeEggInventorySummary(productions, [], 2.0);
+
+      expect(initialSummary.totalNetSaleableEggs).toBe(65);
+      expect(initialSummary.currentEggsStock).toBe(65);
+      expect(initialSummary.availableTrays).toBe(2);
+      expect(initialSummary.availableLooseEggs).toBe(5);
+
+      // معاينة بيع جزئي لـ 20 بيضة فقط
+      const preview20 = previewEggSaleDeduction(initialSummary.currentEggsStock, 20, 'unit');
+      expect(preview20).toEqual({ eggsToDeduct: 20, remainingStock: 45, exceedsStock: false });
+
+      // تطبيق البيع الفعلي لـ 20 بيضة ثم صينية واحدة (30 بيضة)
+      const afterPartial = computeEggInventorySummary(
+        productions,
+        [{ type: 'eggs', quantity: 20, unitType: 'unit' }],
+        2.0
+      );
+      expect(afterPartial.currentEggsStock).toBe(45);
+      expect(afterPartial.availableTrays).toBe(1);
+      expect(afterPartial.availableLooseEggs).toBe(15);
+      expect(afterPartial.estimatedValue).toBe(90);
+
+      const afterTray = computeEggInventorySummary(
+        productions,
+        [
+          { type: 'eggs', quantity: 20, unitType: 'unit' },
+          { type: 'eggs', quantity: 1, unitType: 'tray' },
+        ],
+        2.0
+      );
+      expect(afterTray.currentEggsStock).toBe(15);
+
+      // تنبيه تجاوز المخزون عند طلب كمية أكبر من المتاح
+      const oversell = previewEggSaleDeduction(afterTray.currentEggsStock, 1, 'tray');
+      expect(oversell.exceedsStock).toBe(true);
+      expect(oversell.eggsToDeduct).toBe(30);
     });
   });
 

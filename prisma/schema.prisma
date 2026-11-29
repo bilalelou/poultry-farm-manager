@@ -316,17 +316,18 @@ model ValuationItem {
 
 // === تسيير التعاونية الفلاحية ===
 model CooperativeProfile {
-  id               Int      @id @default(autoincrement())
-  name             String   @default("تعاونية مراعي الوادي")
-  registrationNo   String?
-  foundedDate      String?
-  headquarters     String?  @default("دوار الخرابشة الأندلس، عين الشقف، مولاي يعقوب، فاس")
-  activity         String   @default("تربية الدواجن، تربية المواشي، إنتاج الأعلاف البديلة وتثمينها، وتسويق المنتوجات الفلاحية")
-  bankRib          String?
-  shareUnitValue   Float    @default(100)
-  legalReserveRate Float    @default(10)
-  notes            String?
-  updatedAt        DateTime @updatedAt
+  id                 Int      @id @default(autoincrement())
+  name               String   @default("تعاونية مراعي الوادي")
+  registrationNo     String?
+  foundedDate        String?
+  headquarters       String?  @default("دوار الخرابشة الأندلس، عين الشقف، مولاي يعقوب، فاس")
+  activity           String   @default("تربية الدواجن، تربية المواشي، إنتاج الأعلاف البديلة وتثمينها، وتسويق المنتوجات الفلاحية")
+  bankRib            String?
+  shareUnitValue     Float    @default(100)
+  legalReserveRate   Float    @default(10)
+  notes              String?
+  foundingDocsConfig Json?    // بيانات وثائق التأسيس ولائحة الأعضاء المؤسسين الـ 5
+  updatedAt          DateTime @updatedAt
 }
 
 model CooperativeMember {

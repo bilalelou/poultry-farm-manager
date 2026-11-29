@@ -1,56 +1,109 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { Card, Badge, Modal } from '@/components/ui';
-import type { CooperativeProfile, CooperativeMember } from '@/lib/types';
+import { db } from '@/lib/db';
+import type {
+  CooperativeProfile,
+  CooperativeMember,
+  CoopFoundingDocsConfig,
+  FounderMemberItem,
+} from '@/lib/types';
 import {
   FileText,
   Download,
   Printer,
   Eye,
-  FileCheck,
   CheckCircle2,
   FolderDown,
   Building2,
   Users,
   Copy,
   Edit3,
-  Calendar,
-  MapPin,
   ShieldCheck,
-  AlertCircle,
-  FileSpreadsheet,
+  Save,
+  Plus,
+  Trash2,
 } from 'lucide-react';
 
 interface CooperativeDocumentsProps {
   profile: CooperativeProfile;
   members: CooperativeMember[];
+  onProfileUpdated?: (updated: CooperativeProfile) => void;
 }
 
-interface FounderItem {
-  id: number;
-  fullName: string;
-  cin: string;
-  address: string;
-  shares: number;
-  subscribedAmount: number;
-  paidAmount: number;
-  role: string;
-}
+const DEFAULT_FOUNDERS: FounderMemberItem[] = [
+  {
+    id: 1,
+    fullName: 'بلال الوادي',
+    cin: 'CD916618',
+    address: '[العنوان الشخصي للمسير]',
+    shares: 2,
+    subscribedAmount: 200,
+    paidAmount: 200,
+    role: 'مسير / مؤسس',
+  },
+  {
+    id: 2,
+    fullName: '[الاسم الكامل للعضو الثاني]',
+    cin: '[رقم CIN الثاني]',
+    address: '[العنوان الشخصي]',
+    shares: 2,
+    subscribedAmount: 200,
+    paidAmount: 200,
+    role: 'عضو مؤسس',
+  },
+  {
+    id: 3,
+    fullName: '[الاسم الكامل للعضو الثالث]',
+    cin: '[رقم CIN الثالث]',
+    address: '[العنوان الشخصي]',
+    shares: 2,
+    subscribedAmount: 200,
+    paidAmount: 200,
+    role: 'عضو مؤسس',
+  },
+  {
+    id: 4,
+    fullName: '[الاسم الكامل للعضو الرابع]',
+    cin: '[رقم CIN الرابع]',
+    address: '[العنوان الشخصي]',
+    shares: 2,
+    subscribedAmount: 200,
+    paidAmount: 200,
+    role: 'عضو مؤسس',
+  },
+  {
+    id: 5,
+    fullName: '[الاسم الكامل للعضو الخامس]',
+    cin: '[رقم CIN الخامس]',
+    address: '[العنوان الشخصي]',
+    shares: 2,
+    subscribedAmount: 200,
+    paidAmount: 200,
+    role: 'عضو مؤسس',
+  },
+];
 
-export default function CooperativeDocuments({ profile, members }: CooperativeDocumentsProps) {
-  // Document Customization Form State
-  const [coopName, setCoopName] = useState('مراعي الوادي');
-  const [managerName, setManagerName] = useState('بلال الوادي');
-  const [managerCin, setManagerCin] = useState('CD916618');
-  const [managerMandate, setManagerMandate] = useState('3 سنوات');
-  const [assemblyDate, setAssemblyDate] = useState('26 نونبر 2026');
-  const [assemblyDay, setAssemblyDay] = useState('الخميس');
-  const [assemblyTimeStart, setAssemblyTimeStart] = useState('10:00');
-  const [assemblyTimeEnd, setAssemblyTimeEnd] = useState('12:30');
-  const [cityPlace, setCityPlace] = useState('عين شقف');
+export default function CooperativeDocuments({ profile, onProfileUpdated }: CooperativeDocumentsProps) {
+  const initialCfg = profile.foundingDocsConfig || {};
+
+  // Document Customization Form State (initialized from PostgreSQL CooperativeProfile.foundingDocsConfig)
+  const [coopName, setCoopName] = useState(
+    initialCfg.coopName || profile.name.replace(/^تعاونية\s*:?\s*/, '').trim() || 'مراعي الوادي'
+  );
+  const [managerName, setManagerName] = useState(initialCfg.managerName || 'بلال الوادي');
+  const [managerCin, setManagerCin] = useState(initialCfg.managerCin || 'CD916618');
+  const managerMandate = initialCfg.managerMandate || '3 سنوات';
+  const [assemblyDate, setAssemblyDate] = useState(initialCfg.assemblyDate || '26 نونبر 2026');
+  const assemblyDay = initialCfg.assemblyDay || 'الخميس';
+  const assemblyTimeStart = initialCfg.assemblyTimeStart || '10:00';
+  const assemblyTimeEnd = initialCfg.assemblyTimeEnd || '12:30';
+  const [cityPlace, setCityPlace] = useState(initialCfg.cityPlace || 'عين شقف');
   const [headquartersAddress, setHeadquartersAddress] = useState(
-    profile.headquarters || 'دوار الخرابشة الأندلس، عين الشقف، مولاي يعقوب، فاس'
+    initialCfg.headquartersAddress ||
+      profile.headquarters ||
+      'دوار الخرابشة الأندلس، عين الشقف، مولاي يعقوب، فاس'
   );
 
   // Cooperative name helpers to prevent duplicate "تعاونية"
@@ -58,80 +111,125 @@ export default function CooperativeDocuments({ profile, members }: CooperativeDo
   const fullCoopTitle = `تعاونية ${cleanCoopName}`;
 
   // Property Owner state for Document 4 (Engagement)
-  const [ownerName, setOwnerName] = useState('[الاسم الكامل لصاحب العقار]');
-  const [ownerCin, setOwnerCin] = useState('[رقم البطاقة الوطنية]');
-  const [ownerAddress, setOwnerAddress] = useState('دوار الخرابشة الأندلس، عين الشقف، مولاي يعقوب، فاس');
+  const [ownerName, setOwnerName] = useState(initialCfg.ownerName || '[الاسم الكامل لصاحب العقار]');
+  const [ownerCin, setOwnerCin] = useState(initialCfg.ownerCin || '[رقم البطاقة الوطنية]');
+  const [ownerAddress] = useState(
+    initialCfg.ownerAddress || 'دوار الخرابشة الأندلس، عين الشقف، مولاي يعقوب، فاس'
+  );
 
   // Capital details
-  const [totalCapital, setTotalCapital] = useState(1000);
-  const [totalShares, setTotalShares] = useState(10);
-  const [shareValue, setShareValue] = useState(100);
+  const shareValue = initialCfg.shareValue ?? profile.shareUnitValue ?? 100;
 
   // Founders list (5 minimum required by Moroccan Law 112.12)
-  const [founders, setFounders] = useState<FounderItem[]>([
-    {
-      id: 1,
-      fullName: 'بلال الوادي',
-      cin: 'CD916618',
-      address: '[العنوان الشخصي للمسير]',
-      shares: 2,
-      subscribedAmount: 200,
-      paidAmount: 200,
-      role: 'مسير / مؤسس',
-    },
-    {
-      id: 2,
-      fullName: '[الاسم الكامل للعضو الثاني]',
-      cin: '[رقم CIN الثاني]',
-      address: '[العنوان الشخصي]',
-      shares: 2,
-      subscribedAmount: 200,
-      paidAmount: 200,
-      role: 'عضو مؤسس',
-    },
-    {
-      id: 3,
-      fullName: '[الاسم الكامل للعضو الثالث]',
-      cin: '[رقم CIN الثالث]',
-      address: '[العنوان الشخصي]',
-      shares: 2,
-      subscribedAmount: 200,
-      paidAmount: 200,
-      role: 'عضو مؤسس',
-    },
-    {
-      id: 4,
-      fullName: '[الاسم الكامل للعضو الرابع]',
-      cin: '[رقم CIN الرابع]',
-      address: '[العنوان الشخصي]',
-      shares: 2,
-      subscribedAmount: 200,
-      paidAmount: 200,
-      role: 'عضو مؤسس',
-    },
-    {
-      id: 5,
-      fullName: '[الاسم الكامل للعضو الخامس]',
-      cin: '[رقم CIN الخامس]',
-      address: '[العنوان الشخصي]',
-      shares: 2,
-      subscribedAmount: 200,
-      paidAmount: 200,
-      role: 'عضو مؤسس',
-    },
-  ]);
+  const [founders, setFounders] = useState<FounderMemberItem[]>(
+    Array.isArray(initialCfg.founders) && initialCfg.founders.length > 0
+      ? initialCfg.founders
+      : DEFAULT_FOUNDERS
+  );
+
+  const totalShares = founders.reduce((acc, cur) => acc + (Number(cur.shares) || 0), 0);
+  const totalCapital = founders.reduce((acc, cur) => acc + (Number(cur.subscribedAmount) || 0), 0);
+
+  // Save state
+  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const isFirstRender = useRef(true);
+  const profileRef = useRef(profile);
+
+  useEffect(() => {
+    profileRef.current = profile;
+  }, [profile]);
 
   // Modal State
   const [previewDoc, setPreviewDoc] = useState<{ id: string; title: string; html: string } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  function updateFounder(id: number, field: keyof FounderItem, value: string | number) {
+  const currentConfig = useMemo<CoopFoundingDocsConfig>(
+    () => ({
+      coopName,
+      managerName,
+      managerCin,
+      managerMandate,
+      assemblyDate,
+      assemblyDay,
+      assemblyTimeStart,
+      assemblyTimeEnd,
+      cityPlace,
+      headquartersAddress,
+      ownerName,
+      ownerCin,
+      ownerAddress,
+      totalCapital,
+      totalShares,
+      shareValue,
+      founders,
+    }),
+    [
+      coopName,
+      managerName,
+      managerCin,
+      managerMandate,
+      assemblyDate,
+      assemblyDay,
+      assemblyTimeStart,
+      assemblyTimeEnd,
+      cityPlace,
+      headquartersAddress,
+      ownerName,
+      ownerCin,
+      ownerAddress,
+      totalCapital,
+      totalShares,
+      shareValue,
+      founders,
+    ]
+  );
+
+  const persistFoundingDocs = useCallback(
+    async (configToSave: CoopFoundingDocsConfig) => {
+      setSaveStatus('saving');
+      try {
+        const latest = profileRef.current;
+        if (latest.id) {
+          await db.cooperativeProfile.update(latest.id, { foundingDocsConfig: configToSave });
+          onProfileUpdated?.({ ...latest, foundingDocsConfig: configToSave });
+        } else {
+          const { id: _ignored, ...rest } = latest;
+          void _ignored;
+          const newId = await db.cooperativeProfile.add({
+            ...rest,
+            foundingDocsConfig: configToSave,
+          });
+          onProfileUpdated?.({ ...latest, id: newId || undefined, foundingDocsConfig: configToSave });
+        }
+        setSaveStatus('saved');
+      } catch (err) {
+        console.error('Failed to save founding members config:', err);
+        setSaveStatus('error');
+      }
+    },
+    [onProfileUpdated]
+  );
+
+  // حفظ تلقائي في قاعدة البيانات بعد توقف الكتابة بـ 700ms لضمان عدم ضياع أي تعديل
+  useEffect(() => {
+    if (isFirstRender.current) {
+      isFirstRender.current = false;
+      return;
+    }
+    const timer = setTimeout(() => {
+      void persistFoundingDocs(currentConfig);
+    }, 700);
+    return () => clearTimeout(timer);
+  }, [currentConfig, persistFoundingDocs]);
+
+  function updateFounder(id: number, field: keyof FounderMemberItem, value: string | number) {
     setFounders(prev =>
       prev.map(f => {
         if (f.id === id) {
           const updated = { ...f, [field]: value };
           if (field === 'shares') {
             const sh = Number(value) || 0;
+            updated.shares = sh;
             updated.subscribedAmount = sh * shareValue;
             updated.paidAmount = sh * shareValue;
           }
@@ -140,6 +238,32 @@ export default function CooperativeDocuments({ profile, members }: CooperativeDo
         return f;
       })
     );
+  }
+
+  function addFounderRow() {
+    setFounders(prev => {
+      const nextId = prev.length > 0 ? Math.max(...prev.map(f => f.id)) + 1 : 1;
+      return [
+        ...prev,
+        {
+          id: nextId,
+          fullName: `[الاسم الكامل للعضو ${nextId}]`,
+          cin: `[رقم CIN ${nextId}]`,
+          address: '[العنوان الشخصي]',
+          shares: 1,
+          subscribedAmount: shareValue,
+          paidAmount: shareValue,
+          role: 'عضو مؤسس',
+        },
+      ];
+    });
+  }
+
+  function removeFounderRow(id: number) {
+    setFounders(prev => {
+      if (prev.length <= 5) return prev;
+      return prev.filter(f => f.id !== id);
+    });
   }
 
   // --- Document HTML Generators ---
@@ -661,12 +785,23 @@ export default function CooperativeDocuments({ profile, members }: CooperativeDo
 
       {/* Fast Customizer Accordion / Card */}
       <Card className="p-5 border-blue-100 bg-gradient-to-br from-blue-50/50 to-white">
-        <div className="flex items-center justify-between mb-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <div className="flex items-center gap-2">
             <Edit3 className="w-5 h-5 text-blue-600" />
             <h3 className="font-bold text-slate-800 text-base">تخصيص بيانات وثائق التأسيس قبل الطباعة والتحميل</h3>
           </div>
-          <span className="text-xs text-slate-500">التعديلات تنعكس تلقائياً وفورياً على جميع الوثائق الأربعة</span>
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-slate-500">التعديلات تنعكس فوراً وتُحفظ تلقائياً</span>
+            <button
+              type="button"
+              onClick={() => void persistFoundingDocs(currentConfig)}
+              disabled={saveStatus === 'saving'}
+              className="flex items-center gap-1 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg text-xs font-bold transition"
+            >
+              <Save className="w-3.5 h-3.5" />
+              {saveStatus === 'saving' ? 'جاري الحفظ...' : 'حفظ الآن'}
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
@@ -757,7 +892,6 @@ export default function CooperativeDocuments({ profile, members }: CooperativeDo
       {/* The 4 Separate Documents Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         {documentsList.map((doc, idx) => {
-          const Icon = doc.icon;
           const htmlContent = doc.getHtml();
 
           return (
@@ -839,14 +973,49 @@ export default function CooperativeDocuments({ profile, members }: CooperativeDo
 
       {/* Founders Table Customization & Details */}
       <Card className="p-5">
-        <div className="flex items-center justify-between mb-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
           <div className="flex items-center gap-2">
             <Users className="w-5 h-5 text-purple-600" />
             <h3 className="font-bold text-slate-800 text-base">
-              لائحة الأعضاء المؤسسين الـ 5 (المكتتبين في رأس المال: 1000 درهم)
+              لائحة الأعضاء المؤسسين الـ {founders.length} (المكتتبين في رأس المال: {totalCapital} درهم)
             </h3>
           </div>
-          <Badge color="purple">القانون 112.12 يشترط 5 مؤسسين كحد أدنى</Badge>
+          <div className="flex flex-wrap items-center gap-2">
+            {saveStatus === 'saving' && (
+              <span className="text-xs font-bold text-blue-600 bg-blue-50 px-2.5 py-1 rounded-full">
+                جاري الحفظ تلقائياً...
+              </span>
+            )}
+            {saveStatus === 'saved' && (
+              <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full flex items-center gap-1">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                تم الحفظ في قاعدة البيانات
+              </span>
+            )}
+            {saveStatus === 'error' && (
+              <span className="text-xs font-bold text-red-700 bg-red-50 px-2.5 py-1 rounded-full">
+                ❌ تعذر الحفظ في قاعدة البيانات
+              </span>
+            )}
+            <Badge color="purple">القانون 112.12 يشترط 5 مؤسسين كحد أدنى</Badge>
+            <button
+              type="button"
+              onClick={addFounderRow}
+              className="flex items-center gap-1 px-2.5 py-1.5 bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 rounded-lg text-xs font-bold transition"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              إضافة مؤسس
+            </button>
+            <button
+              type="button"
+              onClick={() => void persistFoundingDocs(currentConfig)}
+              disabled={saveStatus === 'saving'}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg text-xs font-bold transition shadow-sm"
+            >
+              <Save className="w-3.5 h-3.5" />
+              حفظ اللائحة في قاعدة البيانات
+            </button>
+          </div>
         </div>
 
         <div className="overflow-x-auto">
@@ -861,12 +1030,13 @@ export default function CooperativeDocuments({ profile, members }: CooperativeDo
                 <th className="p-2.5 w-24 text-center">المكتتب (د.م)</th>
                 <th className="p-2.5 w-24 text-center">المحرر (د.م)</th>
                 <th className="p-2.5">الصفة</th>
+                {founders.length > 5 && <th className="p-2.5 w-10 text-center">حذف</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {founders.map(f => (
+              {founders.map((f, idx) => (
                 <tr key={f.id} className="hover:bg-slate-50/60">
-                  <td className="p-2.5 text-center font-bold text-slate-500">{f.id}</td>
+                  <td className="p-2.5 text-center font-bold text-slate-500">{idx + 1}</td>
                   <td className="p-2">
                     <input
                       type="text"
@@ -910,6 +1080,18 @@ export default function CooperativeDocuments({ profile, members }: CooperativeDo
                       className="w-full px-2 py-1 border rounded bg-white text-slate-700 text-xs"
                     />
                   </td>
+                  {founders.length > 5 && (
+                    <td className="p-2 text-center">
+                      <button
+                        type="button"
+                        onClick={() => removeFounderRow(f.id)}
+                        title="حذف العضو"
+                        className="p-1 text-slate-400 hover:text-red-600 rounded transition"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -919,15 +1101,16 @@ export default function CooperativeDocuments({ profile, members }: CooperativeDo
                   المجموع العام
                 </td>
                 <td className="p-2.5 text-center text-blue-700">
-                  {founders.reduce((acc, cur) => acc + cur.shares, 0)} حصة
+                  {totalShares} حصة
                 </td>
                 <td className="p-2.5 text-center text-slate-900">
-                  {founders.reduce((acc, cur) => acc + cur.subscribedAmount, 0)} د.م
+                  {totalCapital} د.م
                 </td>
                 <td className="p-2.5 text-center text-emerald-800">
-                  {founders.reduce((acc, cur) => acc + cur.paidAmount, 0)} د.م
+                  {founders.reduce((acc, cur) => acc + (Number(cur.paidAmount) || 0), 0)} د.م
                 </td>
                 <td></td>
+                {founders.length > 5 && <td></td>}
               </tr>
             </tfoot>
           </table>

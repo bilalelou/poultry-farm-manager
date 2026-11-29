@@ -6,7 +6,14 @@ import { Card, Badge, Modal, LoadingSpinner, ConfirmDialog } from '@/components/
 import { db, getSettings, updateSettings } from '@/lib/db';
 import type { DailyProduction, Sale, Settings, SaleType, Customer, DebtPayment, PaymentStatus, FlockGroup } from '@/lib/types';
 import { SALE_TYPE_LABELS, PAYMENT_STATUS_LABELS, COOP_PAYMENT_LABELS } from '@/lib/types';
-import { getActiveLayingHensFromFlock, adjustFlockLayerCount, computeProductionMetrics, mergeDailyProductionRecords } from '@/lib/flock-sync';
+import {
+  getActiveLayingHensFromFlock,
+  adjustFlockLayerCount,
+  computeProductionMetrics,
+  mergeDailyProductionRecords,
+  computeEggInventorySummary,
+  previewEggSaleDeduction,
+} from '@/lib/flock-sync';
 import { formatCurrency, formatPercent, formatNumber, formatDate, todayISO, getMonthKey, cn } from '@/lib/utils';
 import { Egg, ShoppingCart, Plus, Edit2, Trash2, CheckCircle2, PackageCheck, Users, HandCoins, Phone, MapPin, AlertCircle } from 'lucide-react';
 
@@ -55,6 +62,7 @@ export default function ProductionPage() {
 
   // "تم البيع" (Sell Inventory) Modal state
   const [showQuickSellModal, setShowQuickSellModal] = useState(false);
+  const [quickSellDate, setQuickSellDate] = useState(todayISO());
   const [quickSellQuantity, setQuickSellQuantity] = useState(0);
   const [quickSellUnitType, setQuickSellUnitType] = useState<'unit' | 'tray'>('tray');
   const [quickSellUnitPrice, setQuickSellUnitPrice] = useState(45);
@@ -62,6 +70,7 @@ export default function ProductionPage() {
   const [quickSellCustomerId, setQuickSellCustomerId] = useState<string | number>('');
   const [quickSellPaymentStatus, setQuickSellPaymentStatus] = useState<PaymentStatus>('paid');
   const [quickSellPaidAmount, setQuickSellPaidAmount] = useState(0);
+  const [quickSellAllowOversell, setQuickSellAllowOversell] = useState(false);
 
   // Customers & Debts state
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -332,13 +341,23 @@ export default function ProductionPage() {
     }
   }
 
-  // --- Quick "تم البيع" (Sell Current Eggs Stock) ---
-  function openQuickSell(availableEggs: number) {
-    const defaultTrayPrice = settings?.sellingPrices.tray || 45;
-    const defaultUnitPrice = settings?.sellingPrices.egg || 1.5;
+  const sym = settings?.currencySymbol || 'د.م';
+  const unitEggPrice = settings?.sellingPrices.egg || 1.5;
+  const trayEggPrice = settings?.sellingPrices.tray || 45;
+  const eggInventory = computeEggInventorySummary(productions, sales, unitEggPrice);
+  const currentEggsStock = eggInventory.currentEggsStock;
+  const currentStockEstimatedValue = eggInventory.estimatedValue;
 
-    // إذا كان المجموع 30 أو أكثر، نقترح البيع بالصواني
-    if (availableEggs >= 30) {
+  // --- Quick "تم البيع" & Partial Sale (بيع جزئي أو كامل للمخزون) ---
+  function openQuickSell(availableEggs: number, mode: 'full' | 'partial' = 'full') {
+    const defaultTrayPrice = trayEggPrice;
+    const defaultUnitPrice = unitEggPrice;
+
+    if (mode === 'partial') {
+      setQuickSellUnitType('unit');
+      setQuickSellQuantity(availableEggs >= 20 ? 20 : availableEggs > 0 ? availableEggs : 1);
+      setQuickSellUnitPrice(defaultUnitPrice);
+    } else if (availableEggs >= 30) {
       const trays = Math.floor(availableEggs / 30);
       setQuickSellUnitType('tray');
       setQuickSellQuantity(trays);
@@ -348,15 +367,27 @@ export default function ProductionPage() {
       setQuickSellQuantity(availableEggs > 0 ? availableEggs : 1);
       setQuickSellUnitPrice(defaultUnitPrice);
     }
+    setQuickSellDate(todayISO());
     setQuickSellBuyer('');
     setQuickSellCustomerId('');
     setQuickSellPaymentStatus('paid');
     setQuickSellPaidAmount(0);
+    setQuickSellAllowOversell(false);
     setShowQuickSellModal(true);
   }
 
   async function executeQuickSell() {
-    const total = quickSellQuantity * quickSellUnitPrice;
+    const qty = Math.max(0, Number(quickSellQuantity) || 0);
+    if (qty <= 0) return;
+
+    const { eggsToDeduct, remainingStock, exceedsStock } = previewEggSaleDeduction(
+      currentEggsStock,
+      qty,
+      quickSellUnitType
+    );
+    if (exceedsStock && !quickSellAllowOversell) return;
+
+    const total = qty * quickSellUnitPrice;
     const paidAmount =
       quickSellPaymentStatus === 'paid'
         ? total
@@ -369,10 +400,15 @@ export default function ProductionPage() {
       ? customers.find(c => c.id === Number(quickSellCustomerId))
       : undefined;
 
+    const isPartial = currentEggsStock > 0 && eggsToDeduct < currentEggsStock;
+    const saleNote = isPartial
+      ? `بيع جزئي (${eggsToDeduct} بيضة) — المتبقي بالمخزون: ${remainingStock} بيضة`
+      : 'تم البيع السريع من المخزون الحالي';
+
     await db.sales.add({
-      date: todayISO(),
+      date: quickSellDate || todayISO(),
       type: 'eggs',
-      quantity: Number(quickSellQuantity),
+      quantity: qty,
       unitType: quickSellUnitType,
       unitPrice: Number(quickSellUnitPrice),
       total,
@@ -380,10 +416,10 @@ export default function ProductionPage() {
       buyerName: selectedCust ? selectedCust.name : (quickSellBuyer || 'بيع مباشر'),
       paidAmount,
       paymentStatus,
-      notes: 'تم البيع السريع من المخزون الحالي',
+      notes: saleNote,
     });
     setShowQuickSellModal(false);
-    loadData();
+    await loadData();
   }
 
   // --- Customers & Debts Actions ---
@@ -622,19 +658,6 @@ export default function ProductionPage() {
 
   if (loading) return <AppShell><LoadingSpinner /></AppShell>;
 
-  const sym = settings?.currencySymbol || 'د.م';
-  const unitEggPrice = settings?.sellingPrices.egg || 1.5;
-  const trayEggPrice = settings?.sellingPrices.tray || 45;
-
-  // الحساب الشامل لمخزون البيض المتوفر للبيع (Total Saleable Eggs minus Total Eggs Sold)
-  const allTimeProducedNetSaleable = productions.reduce((s, p) => s + p.netSaleableEggs, 0);
-  const allTimeSoldEggsUnits = sales
-    .filter(s => s.type === 'eggs')
-    .reduce((s, sl) => s + (sl.unitType === 'tray' ? sl.quantity * 30 : sl.quantity), 0);
-  
-  const currentEggsStock = Math.max(0, allTimeProducedNetSaleable - allTimeSoldEggsUnits);
-  const currentStockEstimatedValue = currentEggsStock * unitEggPrice;
-
   // فلترة حسب الشهر للعرض في الجدول
   const filteredProds = prodMonth ? productions.filter(p => getMonthKey(p.date) === prodMonth) : productions;
   const avgRate = filteredProds.length > 0 ? filteredProds.reduce((s, p) => s + p.productionRate, 0) / filteredProds.length : 0;
@@ -653,7 +676,7 @@ export default function ProductionPage() {
 
   return (
     <AppShell>
-      {/* 🌟 بطاقة المخزون الفوري وسعر البيع وزر "تم البيع" 🌟 */}
+      {/* 🌟 بطاقة المخزون الفوري وسعر البيع وزر "بيع جزئي" / "تم البيع" 🌟 */}
       <Card className="p-5 mb-6 bg-gradient-to-l from-blue-50 via-indigo-50/40 to-white border-blue-200">
         <div className="flex flex-col md:flex-row items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-6">
@@ -668,7 +691,7 @@ export default function ProductionPage() {
                   <span className="text-sm text-blue-700 font-bold">بيضة</span>
                   {currentEggsStock >= 30 && (
                     <span className="text-xs bg-blue-100 text-blue-800 px-2 py-0.5 rounded-full font-medium">
-                      ≈ {Math.floor(currentEggsStock / 30)} صينية و {currentEggsStock % 30} بيضة
+                      ≈ {eggInventory.availableTrays} صينية و {eggInventory.availableLooseEggs} بيضة
                     </span>
                   )}
                 </div>
@@ -705,14 +728,23 @@ export default function ProductionPage() {
             </div>
           </div>
 
-          {/* زر "تم البيع" الرئيسي */}
-          <button
-            onClick={() => openQuickSell(currentEggsStock)}
-            className="w-full md:w-auto flex items-center justify-center gap-2.5 px-6 py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold shadow-md hover:shadow-lg transition transform active:scale-95 text-base"
-          >
-            <CheckCircle2 className="w-5 h-5" />
-            <span>تم البيع</span>
-          </button>
+          {/* أزرار البيع السريع والبيع الجزئي */}
+          <div className="w-full md:w-auto flex flex-col sm:flex-row gap-2.5">
+            <button
+              onClick={() => openQuickSell(currentEggsStock, 'partial')}
+              className="flex items-center justify-center gap-2 px-5 py-3.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold shadow-md hover:shadow-lg transition transform active:scale-95 text-sm"
+            >
+              <ShoppingCart className="w-4 h-4" />
+              <span>بيع جزئي (عدد بيض)</span>
+            </button>
+            <button
+              onClick={() => openQuickSell(currentEggsStock, 'full')}
+              className="flex items-center justify-center gap-2 px-5 py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold shadow-md hover:shadow-lg transition transform active:scale-95 text-sm"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              <span>تم البيع (الكل / صواني)</span>
+            </button>
+          </div>
         </div>
       </Card>
 
@@ -987,15 +1019,19 @@ export default function ProductionPage() {
 
       {tab === 'sales' && (
         <>
-          {/* Quick Sale Button */}
-          <div className="mb-6 flex gap-3">
+          {/* Quick Sale Buttons */}
+          <div className="mb-6 flex flex-wrap gap-3">
             <button onClick={openCreateSaleModal} className="flex items-center gap-2 px-5 py-2.5 bg-emerald-600 text-white rounded-xl font-medium hover:bg-emerald-700 transition">
               <Plus className="w-5 h-5" />
               تسجيل بيع جديد
             </button>
-            <button onClick={() => openQuickSell(currentEggsStock)} className="flex items-center gap-2 px-5 py-2.5 bg-blue-600 text-white rounded-xl font-medium hover:bg-blue-700 transition">
+            <button onClick={() => openQuickSell(currentEggsStock, 'partial')} className="flex items-center gap-2 px-5 py-2.5 bg-indigo-600 text-white rounded-xl font-medium hover:bg-indigo-700 transition">
+              <ShoppingCart className="w-5 h-5" />
+              بيع جزئي (مثلاً 20 بيضة)
+            </button>
+            <button onClick={() => openQuickSell(currentEggsStock, 'full')} className="flex items-center gap-2 px-5 py-2.5 bg-blue-600 text-white rounded-xl font-medium hover:bg-blue-700 transition">
               <PackageCheck className="w-5 h-5" />
-              بيع من المخزون الحالي ({currentEggsStock} بيضة)
+              بيع كامل المخزون ({currentEggsStock} بيضة)
             </button>
           </div>
 
@@ -1064,7 +1100,7 @@ export default function ProductionPage() {
                         <td className="font-medium">{formatDate(s.date)}</td>
                         <td><Badge color="blue">{SALE_TYPE_LABELS[s.type]}</Badge></td>
                         <td>{s.quantity}</td>
-                        <td>{s.unitType === 'tray' ? 'صينية' : 'وحدة'}</td>
+                        <td>{s.unitType === 'tray' ? 'صينية (30)' : s.type === 'eggs' ? 'بيضة' : 'وحدة'}</td>
                         <td>{formatCurrency(s.unitPrice, sym)}</td>
                         <td className="font-bold text-emerald-600">{formatCurrency(s.total, sym)}</td>
                         <td>
@@ -1438,151 +1474,256 @@ export default function ProductionPage() {
         </>
       )}
 
-      {/* 🚀 Modal "تم البيع" السريع 🚀 */}
-      <Modal isOpen={showQuickSellModal} onClose={() => setShowQuickSellModal(false)} title="تسجيل عملية البيع (تم البيع)" size="md">
-        <div className="space-y-4">
-          <div className="bg-blue-50 border border-blue-200 rounded-xl p-3.5 flex items-center justify-between">
-            <div>
-              <p className="text-xs text-blue-700 font-medium">البيض المتوفر حالياً بالمزرعة</p>
-              <p className="text-xl font-bold text-blue-950">{currentEggsStock} بيضة</p>
-            </div>
-            <div className="text-left text-xs text-blue-700">
-              <p>سعر البيضة: {formatCurrency(unitEggPrice, sym)}</p>
-              <p>سعر الصينية: {formatCurrency(trayEggPrice, sym)}</p>
-            </div>
-          </div>
+      {/* 🚀 Modal البيع السريع والبيع الجزئي 🚀 */}
+      <Modal isOpen={showQuickSellModal} onClose={() => setShowQuickSellModal(false)} title="تسجيل عملية البيع (كامل أو جزئي)" size="md">
+        {(() => {
+          const { eggsToDeduct, remainingStock, exceedsStock } = previewEggSaleDeduction(
+            currentEggsStock,
+            quickSellQuantity,
+            quickSellUnitType
+          );
+          const canConfirm = quickSellQuantity > 0 && (!exceedsStock || quickSellAllowOversell);
+          return (
+            <div className="space-y-4">
+              <div className="bg-blue-50 border border-blue-200 rounded-xl p-3.5 flex items-center justify-between">
+                <div>
+                  <p className="text-xs text-blue-700 font-medium">البيض المتوفر حالياً بالمزرعة</p>
+                  <p className="text-xl font-bold text-blue-950">{currentEggsStock} بيضة</p>
+                </div>
+                <div className="text-left text-xs text-blue-700">
+                  <p>سعر البيضة: {formatCurrency(unitEggPrice, sym)}</p>
+                  <p>سعر الصينية: {formatCurrency(trayEggPrice, sym)}</p>
+                </div>
+              </div>
 
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">طريقة البيع (الوحدة)</label>
-              <select
-                value={quickSellUnitType}
-                onChange={e => {
-                  const ut = e.target.value as 'unit' | 'tray';
-                  setQuickSellUnitType(ut);
-                  setQuickSellUnitPrice(ut === 'tray' ? trayEggPrice : unitEggPrice);
-                  if (ut === 'tray') {
+              {/* أزرار التبديل السريع بين البيع الجزئي والبيع بالصينية */}
+              <div className="grid grid-cols-2 gap-2 bg-slate-100 p-1 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuickSellUnitType('unit');
+                    setQuickSellUnitPrice(unitEggPrice);
+                    setQuickSellQuantity(currentEggsStock >= 20 ? 20 : Math.max(1, currentEggsStock));
+                  }}
+                  className={cn(
+                    'py-2 px-3 rounded-lg text-xs font-bold transition',
+                    quickSellUnitType === 'unit'
+                      ? 'bg-blue-600 text-white shadow-sm'
+                      : 'text-slate-600 hover:text-slate-800'
+                  )}
+                >
+                  بيع جزئي (عدد بيض محدد)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuickSellUnitType('tray');
+                    setQuickSellUnitPrice(trayEggPrice);
                     setQuickSellQuantity(Math.max(1, Math.floor(currentEggsStock / 30) || 1));
-                  } else {
-                    setQuickSellQuantity(currentEggsStock > 0 ? currentEggsStock : 1);
-                  }
-                }}
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
-              >
-                <option value="tray">بالصينية (30 بيضة)</option>
-                <option value="unit">بالوحدة (بيضة مفرقة)</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">
-                الكمية المباعة ({quickSellUnitType === 'tray' ? 'صواني' : 'بيضات'})
-              </label>
-              <input
-                type="number"
-                min="1"
-                value={quickSellQuantity}
-                onChange={e => setQuickSellQuantity(+e.target.value)}
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">سعر البيع للـ {quickSellUnitType === 'tray' ? 'صينية' : 'بيضة'} ({sym})</label>
-              <input
-                type="number"
-                step="0.1"
-                value={quickSellUnitPrice}
-                onChange={e => setQuickSellUnitPrice(+e.target.value)}
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">اختر الزبون</label>
-              <select
-                value={quickSellCustomerId}
-                onChange={e => {
-                  const cid = e.target.value;
-                  setQuickSellCustomerId(cid);
-                  const c = customers.find(x => x.id === Number(cid));
-                  if (c) setQuickSellBuyer(c.name);
-                }}
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
-              >
-                <option value="">-- بيع مباشر / زبون جديد --</option>
-                {customers.map(c => (
-                  <option key={c.id} value={c.id}>{c.name}</option>
-                ))}
-              </select>
-            </div>
-            {!quickSellCustomerId && (
-              <div className="col-span-2">
-                <label className="block text-sm font-medium text-slate-700 mb-1">اسم المشتري / الزبون</label>
-                <input
-                  type="text"
-                  placeholder="اختياري (سوق، بقالة، شخص...)"
-                  value={quickSellBuyer}
-                  onChange={e => setQuickSellBuyer(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
-                />
+                  }}
+                  className={cn(
+                    'py-2 px-3 rounded-lg text-xs font-bold transition',
+                    quickSellUnitType === 'tray'
+                      ? 'bg-emerald-600 text-white shadow-sm'
+                      : 'text-slate-600 hover:text-slate-800'
+                  )}
+                >
+                  بالصينية (30 بيضة)
+                </button>
               </div>
-            )}
-            <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">حالة الدفع</label>
-              <select
-                value={quickSellPaymentStatus}
-                onChange={e => {
-                  const st = e.target.value as PaymentStatus;
-                  setQuickSellPaymentStatus(st);
-                  if (st === 'paid') setQuickSellPaidAmount(quickSellQuantity * quickSellUnitPrice);
-                  else if (st === 'unpaid') setQuickSellPaidAmount(0);
-                }}
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
-              >
-                <option value="paid">خالص (نقداً)</option>
-                <option value="partial">تسبيق (دفع جزئي)</option>
-                <option value="unpaid">كريدي (غير مدفوع)</option>
-              </select>
-            </div>
-            {quickSellPaymentStatus === 'partial' && (
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">المبلغ المدفوع ({sym})</label>
-                <input
-                  type="number"
-                  min="0"
-                  step="0.5"
-                  value={quickSellPaidAmount}
-                  onChange={e => setQuickSellPaidAmount(+e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
-                />
+
+              {/* اختصارات سريعة للكمية عند البيع بالبيضة */}
+              {quickSellUnitType === 'unit' && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs text-slate-500 font-medium ml-1">كمية سريعة:</span>
+                  {[5, 10, 15, 20, 30].map(presetQty => (
+                    <button
+                      key={presetQty}
+                      type="button"
+                      onClick={() => setQuickSellQuantity(presetQty)}
+                      className={cn(
+                        'px-2.5 py-1 rounded-lg text-xs font-bold border transition',
+                        quickSellQuantity === presetQty
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-blue-50'
+                      )}
+                    >
+                      {presetQty} بيضة
+                    </button>
+                  ))}
+                  {currentEggsStock > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setQuickSellQuantity(currentEggsStock)}
+                      className={cn(
+                        'px-2.5 py-1 rounded-lg text-xs font-bold border transition',
+                        quickSellQuantity === currentEggsStock
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                      )}
+                    >
+                      الكل ({currentEggsStock})
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">
+                    الكمية المباعة ({quickSellUnitType === 'tray' ? 'صواني' : 'بيضات'})
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={quickSellQuantity}
+                    onChange={e => setQuickSellQuantity(+e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">تاريخ البيع</label>
+                  <input
+                    type="date"
+                    value={quickSellDate}
+                    onChange={e => setQuickSellDate(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                  />
+                </div>
               </div>
-            )}
-          </div>
 
-          <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 text-center">
-            <p className="text-xs text-emerald-700 font-medium mb-1">إجمالي المبلغ المحصل من البيع</p>
-            <p className="text-2xl font-black text-emerald-800">{formatCurrency(quickSellQuantity * quickSellUnitPrice, sym)}</p>
-            <p className="text-xs text-slate-500 mt-1">
-              (سيتم خصم {quickSellUnitType === 'tray' ? quickSellQuantity * 30 : quickSellQuantity} بيضة من المخزون وإضافتها لمداخيل المشروع)
-            </p>
-          </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">
+                    سعر البيع للـ {quickSellUnitType === 'tray' ? 'صينية' : 'بيضة'} ({sym})
+                  </label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={quickSellUnitPrice}
+                    onChange={e => setQuickSellUnitPrice(+e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">اختر الزبون</label>
+                  <select
+                    value={quickSellCustomerId}
+                    onChange={e => {
+                      const cid = e.target.value;
+                      setQuickSellCustomerId(cid);
+                      const c = customers.find(x => x.id === Number(cid));
+                      if (c) setQuickSellBuyer(c.name);
+                    }}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                  >
+                    <option value="">-- بيع مباشر / زبون جديد --</option>
+                    {customers.map(c => (
+                      <option key={c.id} value={c.id}>{c.name}</option>
+                    ))}
+                  </select>
+                </div>
+                {!quickSellCustomerId && (
+                  <div className="col-span-2">
+                    <label className="block text-sm font-medium text-slate-700 mb-1">اسم المشتري / الزبون</label>
+                    <input
+                      type="text"
+                      placeholder="اختياري (سوق، بقالة، شخص...)"
+                      value={quickSellBuyer}
+                      onChange={e => setQuickSellBuyer(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                    />
+                  </div>
+                )}
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">حالة الدفع</label>
+                  <select
+                    value={quickSellPaymentStatus}
+                    onChange={e => {
+                      const st = e.target.value as PaymentStatus;
+                      setQuickSellPaymentStatus(st);
+                      if (st === 'paid') setQuickSellPaidAmount(quickSellQuantity * quickSellUnitPrice);
+                      else if (st === 'unpaid') setQuickSellPaidAmount(0);
+                    }}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                  >
+                    <option value="paid">خالص (نقداً)</option>
+                    <option value="partial">تسبيق (دفع جزئي)</option>
+                    <option value="unpaid">كريدي (غير مدفوع)</option>
+                  </select>
+                </div>
+                {quickSellPaymentStatus === 'partial' && (
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700 mb-1">المبلغ المدفوع ({sym})</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.5"
+                      value={quickSellPaidAmount}
+                      onChange={e => setQuickSellPaidAmount(+e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                    />
+                  </div>
+                )}
+              </div>
 
-          <div className="flex gap-3 pt-2">
-            <button
-              onClick={() => setShowQuickSellModal(false)}
-              className="flex-1 py-3 border border-slate-300 text-slate-700 rounded-xl font-bold hover:bg-slate-50 transition"
-            >
-              إلغاء
-            </button>
-            <button
-              onClick={executeQuickSell}
-              className="flex-1 py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold transition shadow-md"
-            >
-              تأكيد وحفظ البيع ✓
-            </button>
-          </div>
-        </div>
+              {exceedsStock && (
+                <div className="bg-amber-50 border border-amber-300 rounded-xl p-3 text-xs text-amber-900 space-y-2">
+                  <p className="font-bold flex items-center gap-1.5">
+                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                    الكمية المطلوبة ({eggsToDeduct} بيضة) أكبر من المخزون المتوفر ({currentEggsStock} بيضة).
+                  </p>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={quickSellAllowOversell}
+                      onChange={e => setQuickSellAllowOversell(e.target.checked)}
+                      className="rounded border-amber-400 text-amber-600"
+                    />
+                    <span>تأكيد البيع رغم تجاوز المخزون المسجل حالياً</span>
+                  </label>
+                </div>
+              )}
+
+              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 text-center space-y-2">
+                <div>
+                  <p className="text-xs text-emerald-700 font-medium mb-0.5">إجمالي المبلغ المحصل من البيع</p>
+                  <p className="text-2xl font-black text-emerald-800">{formatCurrency(quickSellQuantity * quickSellUnitPrice, sym)}</p>
+                </div>
+                <div className="grid grid-cols-3 gap-2 pt-2 border-t border-emerald-200/80 text-xs">
+                  <div>
+                    <p className="text-slate-500">المتوفر</p>
+                    <p className="font-bold text-slate-800">{currentEggsStock} بيضة</p>
+                  </div>
+                  <div>
+                    <p className="text-red-600">يتم خصمه</p>
+                    <p className="font-bold text-red-700">- {eggsToDeduct} بيضة</p>
+                  </div>
+                  <div>
+                    <p className="text-blue-700">المتبقي</p>
+                    <p className="font-bold text-blue-900">{remainingStock} بيضة</p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex gap-3 pt-2">
+                <button
+                  onClick={() => setShowQuickSellModal(false)}
+                  className="flex-1 py-3 border border-slate-300 text-slate-700 rounded-xl font-bold hover:bg-slate-50 transition"
+                >
+                  إلغاء
+                </button>
+                <button
+                  disabled={!canConfirm}
+                  onClick={executeQuickSell}
+                  className="flex-1 py-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl font-bold transition shadow-md"
+                >
+                  تأكيد البيع وخصم {eggsToDeduct} بيضة ✓
+                </button>
+              </div>
+            </div>
+          );
+        })()}
       </Modal>
 
       {/* 🏷️ Modal تغيير أسعار البيع 🏷️ */}

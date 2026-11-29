@@ -7,7 +7,7 @@ import { db, getSettings } from '@/lib/db';
 import type { Settings, DailyProduction, Expense, Sale, IncubatorBatch, RearingBatch, FlockGroup, PayableDebt } from '@/lib/types';
 import { PAYABLE_CATEGORY_LABELS } from '@/lib/types';
 import { formatCurrency, formatPercent, formatNumber, todayISO, addDays, getMonthKey, ARABIC_MONTHS, cn } from '@/lib/utils';
-import { getActiveLayingHensFromFlock, applyDailyMortalityToFlock } from '@/lib/flock-sync';
+import { getActiveLayingHensFromFlock, applyDailyMortalityToFlock, computeEggInventorySummary } from '@/lib/flock-sync';
 import {
   DollarSign, TrendingDown, TrendingUp, Percent,
   Egg, Bird, BarChart3, Target, Plus, ClipboardList, Calendar, RotateCcw
@@ -183,11 +183,7 @@ export default function DashboardPage() {
       : rawProductions.length > 0
         ? rawProductions[rawProductions.length - 1].activeHenCount
         : 0;
-    const totalNetSaleable = rawProductions.reduce((sum, p) => sum + p.netSaleableEggs, 0);
-    const totalSoldAll = rawSales
-      .filter(s => s.type === 'eggs')
-      .reduce((sum, s) => sum + (s.unitType === 'tray' ? s.quantity * 30 : s.quantity), 0);
-    const currentEggsStock = Math.max(0, totalNetSaleable - totalSoldAll);
+    const { currentEggsStock } = computeEggInventorySummary(rawProductions, rawSales);
 
     const hatchedBatches = batches.filter(b => b.status !== 'incubating' && b.hatchRate);
     const latestBatch = hatchedBatches.length > 0 ? hatchedBatches[hatchedBatches.length - 1] : null;

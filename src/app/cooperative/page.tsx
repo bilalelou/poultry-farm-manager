@@ -184,6 +184,7 @@ export default function CooperativePage() {
           shareUnitValue: p.shareUnitValue || 100,
           legalReserveRate: p.legalReserveRate ?? 10,
           notes: p.notes || '',
+          foundingDocsConfig: p.foundingDocsConfig ?? undefined,
         });
       }
       setMembers(mems);
@@ -1036,7 +1037,11 @@ export default function CooperativePage() {
 
       {/* TAB 5: Founding Legal Documents (4 Documents) */}
       {activeTab === 'documents' && (
-        <CooperativeDocuments profile={profile} members={members} />
+        <CooperativeDocuments
+          profile={profile}
+          members={members}
+          onProfileUpdated={updated => setProfile(updated)}
+        />
       )}
 
       {/* Modal: Add/Edit Member */}
