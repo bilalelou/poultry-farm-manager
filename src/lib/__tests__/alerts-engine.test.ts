@@ -7,6 +7,7 @@ import type {
   RearingBatch,
   RearingWeeklyLog,
   Settings,
+  VaccinationRecord,
 } from '../types';
 
 const mockData = {
@@ -29,6 +30,7 @@ const mockData = {
   rearingWeeklyLogs: [] as RearingWeeklyLog[],
   feedMovements: [] as FeedMovement[],
   flockGroups: [] as FlockGroup[],
+  vaccinationRecords: [] as VaccinationRecord[],
   autoTransferred: [] as string[],
 };
 
@@ -41,6 +43,7 @@ vi.mock('../db', () => ({
     rearingWeeklyLogs: { toArray: vi.fn(async () => mockData.rearingWeeklyLogs) },
     feedMovements: { toArray: vi.fn(async () => mockData.feedMovements) },
     flockGroups: { toArray: vi.fn(async () => mockData.flockGroups) },
+    vaccinationRecords: { toArray: vi.fn(async () => mockData.vaccinationRecords) },
   },
 }));
 
@@ -58,6 +61,7 @@ describe('alerts-engine — محرك التنبيهات الذكية', () => {
     mockData.rearingWeeklyLogs = [];
     mockData.feedMovements = [];
     mockData.flockGroups = [];
+    mockData.vaccinationRecords = [];
     mockData.autoTransferred = [];
   });
 
@@ -159,5 +163,73 @@ describe('alerts-engine — محرك التنبيهات الذكية', () => {
     // الأسبوع 18 يطابق لقاح التهاب الشعب الهوائية في DEFAULT_VACCINATION_SCHEDULE
     expect(alerts.some((a) => a.id === 'rear-vax-10-w18' && a.category === 'vaccination')).toBe(true);
     expect(alerts.some((a) => a.id === 'rear-mort-10' && a.type === 'danger')).toBe(true);
+  });
+
+  it('يُزيل تذكير اللقاح بمجرد تأكيده في vaccinationRecords ويُطلق تنبيهاً للجرعات المجدولة في موعدها', async () => {
+    vi.stubGlobal('window', {});
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-28T10:00:00Z'));
+
+    mockData.dailyProduction = [
+      {
+        id: 1,
+        date: '2026-11-28',
+        activeHenCount: 10,
+        dailyMortality: 0,
+        totalEggsCollected: 8,
+        brokenEggs: 0,
+        incubatorEggs: 0,
+        personalUse: 0,
+        netSaleableEggs: 8,
+        productionRate: 80,
+      },
+    ];
+    mockData.feedMovements = [
+      { date: '2026-11-20', movementType: 'purchase', feedType: 'layer', quantityKg: 500, cost: 2500 },
+    ];
+    mockData.rearingBatches = [
+      {
+        id: 10,
+        batchCode: 'ATK-2611',
+        startDate: '2026-07-24',
+        initialChickCount: 25,
+        initialCostPerChick: 15,
+        currentHealthyCount: 25,
+        mortalityCount: 0,
+        malesCount: 2,
+        currentAgeWeeks: 18,
+        ageReferenceDate: '2026-11-27',
+        status: 'rearing',
+        createdAt: '2026-11-01',
+      },
+    ];
+    mockData.vaccinationRecords = [
+      {
+        id: 1,
+        date: '2026-11-28',
+        recordType: 'vaccination',
+        rearingBatchId: 10,
+        targetName: 'ATK-2611',
+        weekNumber: 18,
+        vaccineName: 'التهاب الشعب الهوائية (ما قبل البيض)',
+        cost: 40,
+        status: 'completed',
+      },
+      {
+        id: 2,
+        date: '2026-11-28',
+        recordType: 'treatment',
+        flockGroupId: 1,
+        targetName: 'القطيع البياض الرئيسي',
+        vaccineName: 'فيتامينات داعم شهري',
+        cost: 0,
+        status: 'scheduled',
+      },
+    ];
+
+    const alerts = await computeFarmAlerts();
+
+    expect(alerts.some((a) => a.id === 'rear-vax-10-w18')).toBe(false);
+    expect(alerts.some((a) => a.id === 'vax-due-2-2026-11-28' && a.type === 'warning')).toBe(true);
   });
 });

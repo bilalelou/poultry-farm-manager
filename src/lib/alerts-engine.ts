@@ -24,7 +24,7 @@ export async function computeFarmAlerts(): Promise<SmartAlert[]> {
   // فحص وتنفيذ النقل التلقائي للدفعات التي أتمت الأسبوع 21 قبل حساب التنبيهات
   const autoTransferred = await checkAndRunAutoTransfers();
 
-  const [settings, incBatches, rearingBatches, productions, logs, feedMovements, flockGroups] = await Promise.all([
+  const [settings, incBatches, rearingBatches, productions, logs, feedMovements, flockGroups, vaccinationRecords] = await Promise.all([
     getSettings(),
     db.incubatorBatches.toArray(),
     db.rearingBatches.toArray(),
@@ -32,6 +32,7 @@ export async function computeFarmAlerts(): Promise<SmartAlert[]> {
     db.rearingWeeklyLogs.toArray(),
     db.feedMovements.toArray(),
     db.flockGroups.toArray(),
+    db.vaccinationRecords.toArray(),
   ]);
 
   const alerts: SmartAlert[] = [];
@@ -125,16 +126,22 @@ export async function computeFarmAlerts(): Promise<SmartAlert[]> {
       });
     }
 
-    // تذكير اللقاح المطابق للأسبوع الحالي أو الأسبوع المقبل
+    // تذكير اللقاح المطابق للأسبوع الحالي أو الأسبوع المقبل (مع تجاهل ما تم توثيقه في vaccinationRecords)
     const batchLogs = logs.filter(l => l.rearingBatchId === r.id);
-    const loggedWeeks = new Set(batchLogs.map(l => l.weekNumber));
+    const batchVax = vaccinationRecords.filter(
+      v => v.rearingBatchId === r.id && v.recordType === 'vaccination' && v.status !== 'scheduled'
+    );
+    const completedVaxWeeks = new Set<number>([
+      ...batchLogs.filter(l => l.vaccinationCost > 0).map(l => l.weekNumber),
+      ...batchVax.map(v => v.weekNumber).filter((w): w is number => typeof w === 'number'),
+    ]);
     const dueVax = DEFAULT_VACCINATION_SCHEDULE.find(
-      v => (v.weekNumber === week || v.weekNumber === week + 1) && !loggedWeeks.has(v.weekNumber)
+      v => (v.weekNumber === week || v.weekNumber === week + 1) && !completedVaxWeeks.has(v.weekNumber)
     );
     if (dueVax) {
       alerts.push({
         id: `rear-vax-${r.id}-w${dueVax.weekNumber}`,
-        type: 'info',
+        type: dueVax.weekNumber <= week ? 'warning' : 'info',
         category: 'vaccination',
         title: `تذكير لقاح (أسبوع ${dueVax.weekNumber}) — ${r.batchCode}`,
         message: `${dueVax.vaccineName} عبر ${dueVax.method}.`,
@@ -156,6 +163,31 @@ export async function computeFarmAlerts(): Promise<SmartAlert[]> {
         title: `نسبة نفوق مرتفعة — ${r.batchCode}`,
         message: `بلغ النفوق ${mortPct.toFixed(1)}% (${deaths} من ${r.initialChickCount}) متجاوزاً الحد (${maxMort}%).`,
         href: `/rearing/${r.id}`,
+      });
+    }
+  }
+
+  // 2.5) تذكير التطعيمات أو الجرعات الداعمة المجدولة في سجل التلقيحات
+  for (const v of vaccinationRecords) {
+    const dueStr = v.status === 'scheduled' ? v.date : v.nextDueDate;
+    if (!dueStr) continue;
+    const alreadyDoneLater = vaccinationRecords.some(
+      other =>
+        other.id !== v.id &&
+        other.status === 'completed' &&
+        other.vaccineName === v.vaccineName &&
+        other.targetName === v.targetName &&
+        other.date >= dueStr
+    );
+    if (alreadyDoneLater) continue;
+    if (dueStr <= todayStr) {
+      alerts.push({
+        id: `vax-due-${v.id}-${dueStr}`,
+        type: 'warning',
+        category: 'vaccination',
+        title: `موعد تطعيم / جرعة داعمة — ${v.targetName}`,
+        message: `${v.vaccineName}${v.method ? ` (${v.method})` : ''} — الموعد المحدد: ${dueStr}.`,
+        href: v.rearingBatchId ? `/rearing/${v.rearingBatchId}` : '/flock',
       });
     }
   }

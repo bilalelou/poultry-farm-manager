@@ -415,6 +415,10 @@ export async function GET(request: Request) {
         const items = await prisma.flockMovement.findMany({ orderBy: { date: 'desc' } });
         return NextResponse.json(items);
       }
+      case 'vaccinationRecords': {
+        const items = await prisma.vaccinationRecord.findMany({ orderBy: { date: 'desc' } });
+        return NextResponse.json(items);
+      }
       default:
         return NextResponse.json({ error: 'Unknown resource' }, { status: 400 });
     }
@@ -548,6 +552,10 @@ export async function POST(request: Request) {
         const item = await prisma.flockMovement.create({ data: body });
         return NextResponse.json(item);
       }
+      case 'vaccinationRecords': {
+        const item = await prisma.vaccinationRecord.create({ data: body });
+        return NextResponse.json(item);
+      }
       default:
         return NextResponse.json({ error: 'Unknown resource' }, { status: 400 });
     }
@@ -664,6 +672,10 @@ export async function PUT(request: Request) {
         const updated = await prisma.flockMovement.update({ where: { id }, data: cleanData });
         return NextResponse.json(updated);
       }
+      case 'vaccinationRecords': {
+        const updated = await prisma.vaccinationRecord.update({ where: { id }, data: cleanData });
+        return NextResponse.json(updated);
+      }
       default:
         return NextResponse.json({ error: 'Unknown resource' }, { status: 400 });
     }
@@ -714,6 +726,7 @@ export async function DELETE(request: Request) {
         case 'feedMovements': await prisma.feedMovement.deleteMany({}); break;
         case 'systemLogs': await prisma.systemLog.deleteMany({}); break;
         case 'flockMovements': await prisma.flockMovement.deleteMany({}); break;
+        case 'vaccinationRecords': await prisma.vaccinationRecord.deleteMany({}); break;
         default:
           return NextResponse.json({ error: 'Unknown resource' }, { status: 400 });
       }
@@ -806,6 +819,10 @@ export async function DELETE(request: Request) {
       }
       case 'flockMovements': {
         await prisma.flockMovement.delete({ where: { id } });
+        return NextResponse.json({ success: true });
+      }
+      case 'vaccinationRecords': {
+        await prisma.vaccinationRecord.delete({ where: { id } });
         return NextResponse.json({ success: true });
       }
       default:

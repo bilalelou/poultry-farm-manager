@@ -25,6 +25,7 @@ const PRISMA_MODELS = [
   'cooperativeTransaction',
   'cooperativeMeeting',
   'systemLog',
+  'vaccinationRecord',
 ] as const;
 
 type PrismaModelName = (typeof PRISMA_MODELS)[number];
@@ -71,6 +72,7 @@ const { mockPrisma, executedRawSql } = vi.hoisted(() => {
     'cooperativeTransaction',
     'cooperativeMeeting',
     'systemLog',
+    'vaccinationRecord',
   ];
 
   for (const name of names) {
@@ -206,8 +208,8 @@ describe('/api/backup — التصدير والاستيراد الكامل لل�
     expect('months' in insertedPlan).toBe(false);
     expect('createdAt' in insertedPlan).toBe(false);
 
-    // التحقق من إعادة ضبط تسلسل SERIAL لجميع الجداول الـ 24
-    expect(executedRawSql).toHaveLength(24);
+    // التحقق من إعادة ضبط تسلسل SERIAL لجميع الجداول الـ 25
+    expect(executedRawSql).toHaveLength(25);
     expect(executedRawSql.every((sql) => sql.includes('pg_get_serial_sequence'))).toBe(true);
   });
 });

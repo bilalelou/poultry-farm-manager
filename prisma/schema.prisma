@@ -371,3 +371,23 @@ model CooperativeMeeting {
   notes          String?
   createdAt      DateTime @default(now())
 }
+
+// === سجل التلقيحات والعلاجات البيطرية ===
+model VaccinationRecord {
+  id             Int      @id @default(autoincrement())
+  date           String   // تاريخ التلقيح أو العلاج الفعلي (YYYY-MM-DD)
+  recordType     String   @default("vaccination") // vaccination | treatment
+  rearingBatchId Int?
+  flockGroupId   Int?
+  targetName     String   // اسم الدفعة أو مجموعة القطيع
+  weekNumber     Int?     // رقم الأسبوع الموافق في جدول التحصينات
+  vaccineName    String
+  vaccineType    String?
+  method         String?
+  dose           String?
+  cost           Float    @default(0)
+  status         String   @default("completed") // completed | scheduled | skipped
+  nextDueDate    String?
+  notes          String?
+  createdAt      DateTime @default(now())
+}

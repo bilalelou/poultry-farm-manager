@@ -3,11 +3,13 @@
 import { useState, useEffect } from 'react';
 import AppShell from '@/components/AppShell';
 import { Card, Badge, Modal, LoadingSpinner, ConfirmDialog } from '@/components/ui';
+import VaccinationModal, { type VaccinationPreset } from '@/components/VaccinationModal';
 import { db } from '@/lib/db';
-import type { FlockGroup, FlockCategory, FlockMovement, FlockMovementType } from '@/lib/types';
-import { FLOCK_CATEGORY_LABELS, FLOCK_MOVEMENT_LABELS } from '@/lib/types';
-import { cn, formatDate, todayISO, getDynamicAgeWeeks, getDaysUntilWeek } from '@/lib/utils';
-import { Users, Plus, Edit2, Trash2, HeartPulse, Home, Bird, ShieldCheck, ArrowLeftRight, History } from 'lucide-react';
+import { deleteVaccinationRecord } from '@/lib/vaccination-helpers';
+import type { FlockGroup, FlockCategory, FlockMovement, FlockMovementType, VaccinationRecord } from '@/lib/types';
+import { FLOCK_CATEGORY_LABELS, FLOCK_MOVEMENT_LABELS, VACCINATION_RECORD_TYPE_LABELS } from '@/lib/types';
+import { cn, formatCurrency, formatDate, todayISO, getDynamicAgeWeeks, getDaysUntilWeek } from '@/lib/utils';
+import { Users, Plus, Edit2, Trash2, HeartPulse, Home, Bird, ShieldCheck, ArrowLeftRight, History, Syringe } from 'lucide-react';
 
 const categoryColors: Record<FlockCategory, 'green' | 'blue' | 'amber' | 'purple' | 'red'> = {
   layers: 'green',
@@ -18,9 +20,13 @@ const categoryColors: Record<FlockCategory, 'green' | 'blue' | 'amber' | 'purple
 };
 
 export default function FlockPage() {
-  const [tab, setTab] = useState<'groups' | 'history'>('groups');
+  const [tab, setTab] = useState<'groups' | 'history' | 'health'>('groups');
   const [groups, setGroups] = useState<FlockGroup[]>([]);
   const [movements, setMovements] = useState<FlockMovement[]>([]);
+  const [vaccinations, setVaccinations] = useState<VaccinationRecord[]>([]);
+  const [vaxTypeFilter, setVaxTypeFilter] = useState<'all' | 'vaccination' | 'treatment'>('all');
+  const [vaxPreset, setVaxPreset] = useState<VaccinationPreset | null>(null);
+  const [deleteVaxId, setDeleteVaxId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<string>('all');
   const [movementTypeFilter, setMovementTypeFilter] = useState<string>('all');
@@ -68,16 +74,26 @@ export default function FlockPage() {
 
   async function loadData() {
     try {
-      const [data, movs] = await Promise.all([
+      const [data, movs, vaxs] = await Promise.all([
         db.flockGroups.toArray(),
         db.flockMovements.toArray(),
+        db.vaccinationRecords.toArray(),
       ]);
       setGroups(data);
       setMovements(movs);
+      setVaccinations(vaxs);
     } catch (err) {
       console.error('Error loading flock groups:', err);
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function confirmDeleteVax() {
+    if (deleteVaxId !== null) {
+      await deleteVaccinationRecord(deleteVaxId);
+      setDeleteVaxId(null);
+      await loadData();
     }
   }
 
@@ -329,6 +345,19 @@ export default function FlockPage() {
         </div>
         <div className="flex flex-wrap gap-2">
           <button
+            onClick={() =>
+              setVaxPreset({
+                recordType: 'vaccination',
+                targetName: groups[0]?.name || 'كامل القطيع',
+                flockGroupId: groups[0]?.id,
+              })
+            }
+            className="flex items-center gap-2 px-4 py-2.5 bg-emerald-600 text-white rounded-xl font-bold hover:bg-emerald-700 shadow-sm transition"
+          >
+            <Syringe className="w-4 h-4" />
+            تسجيل تلقيح / علاج
+          </button>
+          <button
             onClick={() => openMovementModal(undefined, 'transfer')}
             className="flex items-center gap-2 px-4 py-2.5 bg-amber-500 text-white rounded-xl font-bold hover:bg-amber-600 shadow-sm transition"
           >
@@ -360,6 +389,13 @@ export default function FlockPage() {
         >
           <History className="w-4 h-4" />
           تاريخ تحركات القطيع ({movements.length})
+        </button>
+        <button
+          onClick={() => setTab('health')}
+          className={cn('px-5 py-2 rounded-lg text-sm font-medium transition flex items-center gap-2', tab === 'health' ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-500 hover:text-slate-700')}
+        >
+          <Syringe className="w-4 h-4" />
+          التحصينات والعلاجات ({vaccinations.length})
         </button>
       </div>
 
@@ -604,6 +640,114 @@ export default function FlockPage() {
                           <button
                             onClick={() => setDeleteMovementId(m.id!)}
                             title="حذف الحركة"
+                            className="p-1.5 text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                )}
+              </tbody>
+            </table>
+          </Card>
+        </>
+      )}
+
+      {tab === 'health' && (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <div className="flex flex-wrap gap-2">
+              <button
+                onClick={() => setVaxTypeFilter('all')}
+                className={cn('px-3 py-1.5 rounded-lg text-xs font-bold transition', vaxTypeFilter === 'all' ? 'bg-emerald-600 text-white' : 'bg-white border border-slate-200 text-slate-600')}
+              >
+                الكل ({vaccinations.length})
+              </button>
+              <button
+                onClick={() => setVaxTypeFilter('vaccination')}
+                className={cn('px-3 py-1.5 rounded-lg text-xs font-bold transition', vaxTypeFilter === 'vaccination' ? 'bg-blue-600 text-white' : 'bg-white border border-slate-200 text-slate-600')}
+              >
+                التلقيحات ({vaccinations.filter(v => v.recordType === 'vaccination').length})
+              </button>
+              <button
+                onClick={() => setVaxTypeFilter('treatment')}
+                className={cn('px-3 py-1.5 rounded-lg text-xs font-bold transition', vaxTypeFilter === 'treatment' ? 'bg-purple-600 text-white' : 'bg-white border border-slate-200 text-slate-600')}
+              >
+                العلاجات والفيتامينات ({vaccinations.filter(v => v.recordType === 'treatment').length})
+              </button>
+            </div>
+            <button
+              onClick={() =>
+                setVaxPreset({
+                  recordType: 'treatment',
+                  targetName: groups[0]?.name || 'كامل القطيع',
+                  flockGroupId: groups[0]?.id,
+                })
+              }
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold transition"
+            >
+              <Plus className="w-4 h-4" />
+              إضافة علاج / لقاح جديد
+            </button>
+          </div>
+
+          <Card className="overflow-x-auto">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>التاريخ</th>
+                  <th>النوع</th>
+                  <th>الدفعة / المجموعة</th>
+                  <th>اللقاح أو الدواء</th>
+                  <th>الطريقة والجرعة</th>
+                  <th>الحالة</th>
+                  <th>التكلفة</th>
+                  <th>التذكير القادم / ملاحظات</th>
+                  <th className="text-center">حذف</th>
+                </tr>
+              </thead>
+              <tbody>
+                {vaccinations.filter(v => vaxTypeFilter === 'all' || v.recordType === vaxTypeFilter).length === 0 ? (
+                  <tr>
+                    <td colSpan={9} className="text-center py-8 text-slate-400">
+                      لا توجد تلقيحات أو علاجات مسجلة بعد. اضغط على &quot;تسجيل تلقيح / علاج&quot; للبدء.
+                    </td>
+                  </tr>
+                ) : (
+                  vaccinations
+                    .filter(v => vaxTypeFilter === 'all' || v.recordType === vaxTypeFilter)
+                    .map(v => (
+                      <tr key={v.id}>
+                        <td className="font-medium">{formatDate(v.date)}</td>
+                        <td>
+                          <Badge color={v.recordType === 'vaccination' ? 'blue' : 'purple'}>
+                            {VACCINATION_RECORD_TYPE_LABELS[v.recordType] || v.recordType}
+                          </Badge>
+                        </td>
+                        <td className="font-bold text-slate-800">{v.targetName}</td>
+                        <td>
+                          <p className="font-bold text-slate-800">{v.vaccineName}</p>
+                          {v.vaccineType && <p className="text-[11px] text-slate-500">{v.vaccineType}</p>}
+                        </td>
+                        <td className="text-xs text-slate-600">
+                          {[v.method, v.dose].filter(Boolean).join(' • ') || '—'}
+                        </td>
+                        <td>
+                          <Badge color={v.status === 'completed' ? 'green' : v.status === 'scheduled' ? 'amber' : 'red'}>
+                            {v.status === 'completed' ? 'تم ✓' : v.status === 'scheduled' ? 'مجدول' : 'متخطّى'}
+                          </Badge>
+                        </td>
+                        <td className="font-bold text-slate-700">
+                          {v.cost > 0 ? formatCurrency(v.cost) : '—'}
+                        </td>
+                        <td className="text-xs text-slate-500">
+                          {v.nextDueDate ? `القادم: ${formatDate(v.nextDueDate)}` : v.notes || '—'}
+                        </td>
+                        <td className="text-center">
+                          <button
+                            onClick={() => setDeleteVaxId(v.id!)}
+                            title="حذف السجل"
                             className="p-1.5 text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition"
                           >
                             <Trash2 className="w-4 h-4" />
@@ -910,6 +1054,25 @@ export default function FlockPage() {
         onConfirm={confirmDeleteMovement}
         title="حذف سجل الحركة"
         message="هل أنت متأكد من حذف هذا السجل من تاريخ تحركات القطيع؟"
+        confirmLabel="حذف"
+        confirmColor="red"
+      />
+
+      {/* Vaccination / Treatment Modal & Delete Confirm */}
+      <VaccinationModal
+        isOpen={vaxPreset !== null}
+        onClose={() => setVaxPreset(null)}
+        onSaved={loadData}
+        preset={vaxPreset}
+        flockGroups={groups}
+      />
+
+      <ConfirmDialog
+        isOpen={deleteVaxId !== null}
+        onClose={() => setDeleteVaxId(null)}
+        onConfirm={confirmDeleteVax}
+        title="حذف سجل التلقيح / العلاج"
+        message="هل أنت متأكد من حذف هذا السجل من تاريخ التحصينات؟"
         confirmLabel="حذف"
         confirmColor="red"
       />

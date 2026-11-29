@@ -5,22 +5,27 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import AppShell from '@/components/AppShell';
 import { Card, Badge, Modal, LoadingSpinner, ConfirmDialog } from '@/components/ui';
+import VaccinationModal, { type VaccinationPreset } from '@/components/VaccinationModal';
 import { db, getSettings } from '@/lib/db';
 import { transferRearingBatchToProduction } from '@/lib/transfer-helpers';
-import type { RearingBatch, RearingWeeklyLog, Settings } from '@/lib/types';
-import { DEFAULT_VACCINATION_SCHEDULE } from '@/lib/types';
+import { deleteVaccinationRecord, getCompletedScheduleMap } from '@/lib/vaccination-helpers';
+import type { RearingBatch, RearingWeeklyLog, Settings, VaccinationRecord } from '@/lib/types';
+import { DEFAULT_VACCINATION_SCHEDULE, VACCINATION_RECORD_TYPE_LABELS } from '@/lib/types';
 import { formatCurrency, formatPercent, formatDate, getFeedPhase, getFeedPhaseName, getDynamicAgeWeeks, getDaysUntilWeek, cn } from '@/lib/utils';
-import { ArrowRight, Plus, Syringe, Truck, DollarSign } from 'lucide-react';
+import { ArrowRight, Plus, Syringe, Truck, DollarSign, CheckCircle2, Trash2 } from 'lucide-react';
 
 export default function RearingDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const router = useRouter();
   const [batch, setBatch] = useState<RearingBatch | null>(null);
   const [logs, setLogs] = useState<RearingWeeklyLog[]>([]);
+  const [vaccinations, setVaccinations] = useState<VaccinationRecord[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [loading, setLoading] = useState(true);
   const [showLogForm, setShowLogForm] = useState(false);
   const [showTransfer, setShowTransfer] = useState(false);
+  const [vaxPreset, setVaxPreset] = useState<VaccinationPreset | null>(null);
+  const [deleteVaxId, setDeleteVaxId] = useState<number | null>(null);
 
   const [logForm, setLogForm] = useState({
     weeklyMortality: 0, feedConsumed: 0, feedCost: 0,
@@ -32,15 +37,27 @@ export default function RearingDetailPage({ params }: { params: Promise<{ id: st
   useEffect(() => { loadData(); }, [id]);
 
   async function loadData() {
-    const s = await getSettings();
+    const [s, b, allVax] = await Promise.all([
+      getSettings(),
+      db.rearingBatches.get(id),
+      db.vaccinationRecords.toArray(),
+    ]);
     setSettings(s);
-    const b = await db.rearingBatches.get(id);
     if (b) {
       setBatch(b);
       const l = await db.rearingWeeklyLogs.where('rearingBatchId').equals(b.id!).sortBy('weekNumber');
       setLogs(l);
+      setVaccinations(allVax.filter(v => v.rearingBatchId === b.id));
     }
     setLoading(false);
+  }
+
+  async function confirmDeleteVax() {
+    if (deleteVaxId !== null) {
+      await deleteVaccinationRecord(deleteVaxId);
+      setDeleteVaxId(null);
+      await loadData();
+    }
   }
 
   const nextWeek = logs.length > 0 ? logs[logs.length - 1].weekNumber + 1 : 1;
@@ -210,25 +227,159 @@ export default function RearingDetailPage({ params }: { params: Promise<{ id: st
         </table>
       </Card>
 
-      {/* Vaccination Schedule */}
-      <Card className="mb-6">
-        <div className="p-4 border-b border-slate-200">
-          <h3 className="font-bold text-slate-800 flex items-center gap-2"><Syringe className="w-5 h-5 text-blue-600" />جدول التحصينات</h3>
-        </div>
-        <table className="data-table">
-          <thead><tr><th>الأسبوع</th><th>اللقاح</th><th>النوع</th><th>طريقة الإعطاء</th></tr></thead>
-          <tbody>
-            {DEFAULT_VACCINATION_SCHEDULE.map(v => (
-              <tr key={v.weekNumber} className={cn(v.weekNumber === nextWeek ? 'bg-blue-50 font-bold' : '', v.weekNumber < nextWeek ? 'text-slate-400' : '')}>
-                <td className="font-bold">{v.weekNumber}</td>
-                <td>{v.vaccineName}</td>
-                <td>{v.vaccineType}</td>
-                <td>{v.method}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </Card>
+      {/* Interactive Vaccination & Treatment Schedule */}
+      {(() => {
+        const completedVaxMap = getCompletedScheduleMap(vaccinations, batch.id);
+        const completedCount = DEFAULT_VACCINATION_SCHEDULE.filter(v => completedVaxMap.has(v.weekNumber)).length;
+        const extraHealthRecords = vaccinations.filter(v => v.recordType === 'treatment' || typeof v.weekNumber !== 'number');
+        return (
+          <Card className="mb-6 overflow-x-auto">
+            <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="font-bold text-slate-800 flex items-center gap-2">
+                  <Syringe className="w-5 h-5 text-blue-600" />
+                  جدول التحصينات والتتبع الفعلي ({completedCount}/{DEFAULT_VACCINATION_SCHEDULE.length})
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  اضغط على &quot;تأكيد التلقيح&quot; عند تنفيذ الجرعة لتحديث السجل وإيقاف التنبيهات تلقائياً
+                </p>
+              </div>
+              <button
+                onClick={() =>
+                  setVaxPreset({
+                    recordType: 'treatment',
+                    rearingBatchId: batch.id,
+                    targetName: batch.batchCode,
+                  })
+                }
+                className="flex items-center gap-1.5 px-3.5 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold transition shadow-sm"
+              >
+                <Plus className="w-4 h-4" />
+                تسجيل علاج / لقاح إضافي
+              </button>
+            </div>
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>الأسبوع</th>
+                  <th>اللقاح</th>
+                  <th>النوع والطريقة</th>
+                  <th>الحالة / التاريخ</th>
+                  <th>التكلفة</th>
+                  <th className="text-center">إجراء</th>
+                </tr>
+              </thead>
+              <tbody>
+                {DEFAULT_VACCINATION_SCHEDULE.map(v => {
+                  const doneRec = completedVaxMap.get(v.weekNumber);
+                  const isDueNow = !doneRec && v.weekNumber <= liveAgeWeeks;
+                  const isNextWeek = !doneRec && v.weekNumber === liveAgeWeeks + 1;
+                  return (
+                    <tr
+                      key={v.weekNumber}
+                      className={cn(
+                        doneRec ? 'bg-emerald-50/40' : isDueNow ? 'bg-amber-50/70' : isNextWeek ? 'bg-blue-50/60' : ''
+                      )}
+                    >
+                      <td className="font-bold">أسبوع {v.weekNumber}</td>
+                      <td className="font-medium text-slate-800">{v.vaccineName}</td>
+                      <td className="text-xs text-slate-600">
+                        {v.vaccineType} — {v.method}
+                      </td>
+                      <td>
+                        {doneRec ? (
+                          <div className="flex flex-col gap-0.5">
+                            <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              تم بتاريخ {formatDate(doneRec.date)}
+                            </span>
+                            {(doneRec.dose || doneRec.notes) && (
+                              <span className="text-[11px] text-slate-500">
+                                {[doneRec.dose, doneRec.notes].filter(Boolean).join(' • ')}
+                              </span>
+                            )}
+                          </div>
+                        ) : isDueNow ? (
+                          <Badge color="amber">مستحق الآن (أسبوع {liveAgeWeeks})</Badge>
+                        ) : isNextWeek ? (
+                          <Badge color="blue">الأسبوع المقبل</Badge>
+                        ) : (
+                          <Badge color="slate">مجدول</Badge>
+                        )}
+                      </td>
+                      <td className="text-sm font-medium">
+                        {doneRec && doneRec.cost > 0 ? formatCurrency(doneRec.cost, sym) : '—'}
+                      </td>
+                      <td className="text-center">
+                        {doneRec ? (
+                          <button
+                            onClick={() => setDeleteVaxId(doneRec.id!)}
+                            title="إلغاء / حذف التأكيد"
+                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        ) : (
+                          <button
+                            onClick={() =>
+                              setVaxPreset({
+                                recordType: 'vaccination',
+                                rearingBatchId: batch.id,
+                                targetName: batch.batchCode,
+                                weekNumber: v.weekNumber,
+                                vaccineName: v.vaccineName,
+                                vaccineType: v.vaccineType,
+                                method: v.method,
+                              })
+                            }
+                            className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition"
+                          >
+                            تأكيد التلقيح ✓
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+
+            {extraHealthRecords.length > 0 && (
+              <div className="p-4 border-t border-slate-200 bg-slate-50/70">
+                <h4 className="text-xs font-bold text-slate-700 mb-2">💊 علاجات ولقاحات إضافية مسجلة للدفعة</h4>
+                <div className="space-y-2">
+                  {extraHealthRecords.map(rec => (
+                    <div
+                      key={rec.id}
+                      className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge color={rec.recordType === 'vaccination' ? 'blue' : 'purple'}>
+                          {VACCINATION_RECORD_TYPE_LABELS[rec.recordType]}
+                        </Badge>
+                        <span className="font-bold text-slate-800">{rec.vaccineName}</span>
+                        <span className="text-slate-500">({formatDate(rec.date)})</span>
+                        {rec.dose && <span className="text-slate-600">• {rec.dose}</span>}
+                        {rec.notes && <span className="text-slate-500">• {rec.notes}</span>}
+                      </div>
+                      <div className="flex items-center gap-3">
+                        {rec.cost > 0 && <span className="font-bold text-slate-700">{formatCurrency(rec.cost, sym)}</span>}
+                        <button
+                          onClick={() => setDeleteVaxId(rec.id!)}
+                          title="حذف السجل"
+                          className="p-1 text-slate-400 hover:text-red-600 rounded transition"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </Card>
+        );
+      })()}
 
       {/* Month 5 Summary */}
       {(batch.status === 'completed' || batch.status === 'transferred') && (
@@ -353,6 +504,24 @@ export default function RearingDetailPage({ params }: { params: Promise<{ id: st
       </Modal>
 
       <ConfirmDialog isOpen={showTransfer} onClose={() => setShowTransfer(false)} onConfirm={transferToProduction} title="تأكيد النقل" message={`سيتم نقل ${finalFemales} أنثى سليمة إلى القطيع البياض وتحديث القطيع العام وقيمة المشروع تلقائياً (مع عزل ${batch.malesCount || 0} ذكور). هل تريد المتابعة؟`} confirmLabel="نقل" />
+
+      <VaccinationModal
+        isOpen={vaxPreset !== null}
+        onClose={() => setVaxPreset(null)}
+        onSaved={loadData}
+        preset={vaxPreset}
+        currencySymbol={sym}
+      />
+
+      <ConfirmDialog
+        isOpen={deleteVaxId !== null}
+        onClose={() => setDeleteVaxId(null)}
+        onConfirm={confirmDeleteVax}
+        title="حذف سجل التلقيح / العلاج"
+        message="هل أنت متأكد من حذف هذا السجل؟"
+        confirmLabel="حذف"
+        confirmColor="red"
+      />
     </AppShell>
   );
 }

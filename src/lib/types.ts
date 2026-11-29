@@ -670,3 +670,31 @@ export const INCUBATOR_STANDARDS = {
     expectedHatch: 21,
   },
 };
+
+// === سجل التلقيحات والعلاجات البيطرية ===
+export type VaccinationRecordType = 'vaccination' | 'treatment';
+export type VaccinationStatus = 'completed' | 'scheduled' | 'skipped';
+
+export interface VaccinationRecord {
+  id?: number;
+  date: string;
+  recordType: VaccinationRecordType;
+  rearingBatchId?: number;
+  flockGroupId?: number;
+  targetName: string;
+  weekNumber?: number;
+  vaccineName: string;
+  vaccineType?: string;
+  method?: string;
+  dose?: string;
+  cost: number;
+  status: VaccinationStatus;
+  nextDueDate?: string;
+  notes?: string;
+  createdAt?: string;
+}
+
+export const VACCINATION_RECORD_TYPE_LABELS: Record<VaccinationRecordType, string> = {
+  vaccination: 'تلقيح / تحصين',
+  treatment: 'علاج / فيتامينات',
+};

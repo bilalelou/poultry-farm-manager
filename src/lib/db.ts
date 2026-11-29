@@ -26,6 +26,7 @@ import type {
   FeedMovement,
   SystemLog,
   FlockMovement,
+  VaccinationRecord,
 } from './types';
 import { db as localDexieDb } from './db-local';
 import { logSystemEvent } from './logger';
@@ -43,7 +44,7 @@ async function fetchApi<T>(resource: string, options?: RequestInit): Promise<T> 
     try {
       const body = await res.json();
       if (body?.error) errDetail = body.error;
-    } catch {}
+    } catch { }
     if (!resource.startsWith('systemLogs')) {
       logSystemEvent({
         level: 'error',
@@ -59,8 +60,8 @@ async function fetchApi<T>(resource: string, options?: RequestInit): Promise<T> 
 
 type TableRecordInput<T> = {
   [K in keyof T]?: NonNullable<T[K]> extends Array<infer U>
-    ? Array<{ [P in keyof U]?: U[P] | null }>
-    : T[K] | null;
+  ? Array<{ [P in keyof U]?: U[P] | null }>
+  : T[K] | null;
 };
 
 interface DexieTableLike<T> {
@@ -121,9 +122,9 @@ function createTableHandler<T extends { id?: number }>(resource: string, localTa
         await fetchApi(resource, {
           method: 'POST',
           body: JSON.stringify(item),
-        }).catch(() => {});
+        }).catch(() => { });
       }
-      return localTable.bulkAdd ? localTable.bulkAdd(dataArr as never[]).catch(() => {}) : undefined;
+      return localTable.bulkAdd ? localTable.bulkAdd(dataArr as never[]).catch(() => { }) : undefined;
     },
     update: async (id: number | undefined, data: TableRecordInput<T>): Promise<unknown> => {
       if (id === undefined) return;
@@ -146,7 +147,7 @@ function createTableHandler<T extends { id?: number }>(resource: string, localTa
     clear: async (): Promise<unknown> => {
       try {
         await fetchApi(`${resource}&clear=true`, { method: 'DELETE' });
-      } catch {}
+      } catch { }
       return localTable.clear ? localTable.clear() : Promise.resolve();
     },
     count: async (): Promise<number> => {
@@ -228,27 +229,27 @@ export const db = {
     toArray: async () => [],
     get: async () => undefined,
     add: async () => 1,
-    update: async () => {},
-    delete: async () => {},
-    clear: async () => {},
+    update: async () => { },
+    delete: async () => { },
+    clear: async () => { },
     count: async () => 0,
   }),
   investors: createTableHandler<Investor>('investors', {
     toArray: async () => [],
     get: async () => undefined,
     add: async () => 1,
-    update: async () => {},
-    delete: async () => {},
-    clear: async () => {},
+    update: async () => { },
+    delete: async () => { },
+    clear: async () => { },
     count: async () => 0,
   }),
   valuationItems: createTableHandler<ValuationItem>('valuationItems', {
     toArray: async () => [],
     get: async () => undefined,
     add: async () => 1,
-    update: async () => {},
-    delete: async () => {},
-    clear: async () => {},
+    update: async () => { },
+    delete: async () => { },
+    clear: async () => { },
     count: async () => 0,
   }),
   expansionPlans: createTableHandler<ExpansionPlan>('expansionPlans', localDexieDb.expansionPlans),
@@ -257,93 +258,102 @@ export const db = {
     toArray: async () => [],
     get: async () => undefined,
     add: async () => 1,
-    update: async () => {},
-    delete: async () => {},
-    clear: async () => {},
+    update: async () => { },
+    delete: async () => { },
+    clear: async () => { },
     count: async () => 0,
   }),
   cooperativeMembers: createTableHandler<CooperativeMember>('cooperativeMembers', {
     toArray: async () => [],
     get: async () => undefined,
     add: async () => 1,
-    update: async () => {},
-    delete: async () => {},
-    clear: async () => {},
+    update: async () => { },
+    delete: async () => { },
+    clear: async () => { },
     count: async () => 0,
   }),
   cooperativeTransactions: createTableHandler<CooperativeTransaction>('cooperativeTransactions', {
     toArray: async () => [],
     get: async () => undefined,
     add: async () => 1,
-    update: async () => {},
-    delete: async () => {},
-    clear: async () => {},
+    update: async () => { },
+    delete: async () => { },
+    clear: async () => { },
     count: async () => 0,
   }),
   cooperativeMeetings: createTableHandler<CooperativeMeeting>('cooperativeMeetings', {
     toArray: async () => [],
     get: async () => undefined,
     add: async () => 1,
-    update: async () => {},
-    delete: async () => {},
-    clear: async () => {},
+    update: async () => { },
+    delete: async () => { },
+    clear: async () => { },
     count: async () => 0,
   }),
   customers: createTableHandler<Customer>('customers', {
     toArray: async () => [],
     get: async () => undefined,
     add: async () => 1,
-    update: async () => {},
-    delete: async () => {},
-    clear: async () => {},
+    update: async () => { },
+    delete: async () => { },
+    clear: async () => { },
     count: async () => 0,
   }),
   debtPayments: createTableHandler<DebtPayment>('debtPayments', {
     toArray: async () => [],
     get: async () => undefined,
     add: async () => 1,
-    update: async () => {},
-    delete: async () => {},
-    clear: async () => {},
+    update: async () => { },
+    delete: async () => { },
+    clear: async () => { },
     count: async () => 0,
   }),
   payableDebts: createTableHandler<PayableDebt>('payableDebts', {
     toArray: async () => [],
     get: async () => undefined,
     add: async () => 1,
-    update: async () => {},
-    delete: async () => {},
-    clear: async () => {},
+    update: async () => { },
+    delete: async () => { },
+    clear: async () => { },
     count: async () => 0,
   }),
   payablePayments: createTableHandler<PayablePayment>('payablePayments', {
     toArray: async () => [],
     get: async () => undefined,
     add: async () => 1,
-    update: async () => {},
-    delete: async () => {},
-    clear: async () => {},
+    update: async () => { },
+    delete: async () => { },
+    clear: async () => { },
     count: async () => 0,
   }),
   feedMovements: createTableHandler<FeedMovement>('feedMovements', {
     toArray: async () => [],
     get: async () => undefined,
     add: async () => 1,
-    update: async () => {},
-    delete: async () => {},
-    clear: async () => {},
+    update: async () => { },
+    delete: async () => { },
+    clear: async () => { },
     count: async () => 0,
   }),
   systemLogs: createTableHandler<SystemLog>('systemLogs', {
     toArray: async () => [],
     get: async () => undefined,
     add: async () => 1,
-    update: async () => {},
-    delete: async () => {},
-    clear: async () => {},
+    update: async () => { },
+    delete: async () => { },
+    clear: async () => { },
     count: async () => 0,
   }),
   flockMovements: createTableHandler<FlockMovement>('flockMovements', {
+    toArray: async () => [],
+    get: async () => undefined,
+    add: async () => 1,
+    update: async () => { },
+    delete: async () => { },
+    clear: async () => { },
+    count: async () => 0,
+  }),
+  vaccinationRecords: createTableHandler<VaccinationRecord>('vaccinationRecords', {
     toArray: async () => [],
     get: async () => undefined,
     add: async () => 1,
