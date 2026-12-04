@@ -1,8 +1,28 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { requireApiAuth } from '@/lib/auth-server';
+import { parsePositiveIntId, validateDbPayload } from '@/lib/validation';
 import { generateStrategicExpansionPlan } from '@/lib/expansion-calculator';
 import type { Settings } from '@/lib/types';
 import { getDynamicAgeWeeks } from '@/lib/utils';
+
+async function handleDbError(method: string, resource: string | null, err: unknown) {
+  await recordServerError(method, resource, err);
+  const code =
+    err && typeof err === 'object' && 'code' in err
+      ? String((err as { code?: unknown }).code)
+      : '';
+  if (code === 'P2025') {
+    return NextResponse.json({ error: 'السجل المطلوب غير موجود' }, { status: 404 });
+  }
+  if (code === 'P2002') {
+    return NextResponse.json({ error: 'يوجد سجل مسجل مسبقاً بهذه القيمة الفريدة' }, { status: 409 });
+  }
+  if (code === 'P2003') {
+    return NextResponse.json({ error: 'مرجع السجل المرتبط غير موجود' }, { status: 400 });
+  }
+  return NextResponse.json({ error: 'حدث خطأ داخلي أثناء معالجة الطلب' }, { status: 500 });
+}
 
 async function recordServerError(method: string, resource: string | null, err: unknown) {
   if (resource === 'systemLogs') return;
@@ -25,6 +45,9 @@ async function recordServerError(method: string, resource: string | null, err: u
 }
 
 export async function GET(request: Request) {
+  const auth = await requireApiAuth(request);
+  if (auth instanceof NextResponse) return auth;
+
   const { searchParams } = new URL(request.url);
   const resource = searchParams.get('resource');
 
@@ -63,9 +86,17 @@ export async function GET(request: Request) {
         return NextResponse.json(items);
       }
       case 'rearingWeeklyLogs': {
-        const batchId = searchParams.get('rearingBatchId');
+        const rawBatchId = searchParams.get('rearingBatchId');
+        let parsedBatchId: number | undefined;
+        if (rawBatchId !== null && rawBatchId !== '') {
+          const validId = parsePositiveIntId(rawBatchId);
+          if (!validId) {
+            return NextResponse.json({ error: 'معرّف الدفعة غير صالح' }, { status: 400 });
+          }
+          parsedBatchId = validId;
+        }
         const items = await prisma.rearingWeeklyLog.findMany({
-          where: batchId ? { rearingBatchId: Number(batchId) } : undefined,
+          where: parsedBatchId ? { rearingBatchId: parsedBatchId } : undefined,
           orderBy: { weekNumber: 'asc' },
         });
         return NextResponse.json(items);
@@ -319,9 +350,17 @@ export async function GET(request: Request) {
         return NextResponse.json(items);
       }
       case 'expansionPlanMonths': {
-        const planId = searchParams.get('planId');
+        const rawPlanId = searchParams.get('planId');
+        let parsedPlanId: number | undefined;
+        if (rawPlanId !== null && rawPlanId !== '') {
+          const validId = parsePositiveIntId(rawPlanId);
+          if (!validId) {
+            return NextResponse.json({ error: 'معرّف الخطة غير صالح' }, { status: 400 });
+          }
+          parsedPlanId = validId;
+        }
         const items = await prisma.expansionPlanMonth.findMany({
-          where: planId ? { planId: Number(planId) } : undefined,
+          where: parsedPlanId ? { planId: parsedPlanId } : undefined,
           orderBy: { month: 'asc' },
         });
         return NextResponse.json(items);
@@ -423,18 +462,32 @@ export async function GET(request: Request) {
         return NextResponse.json({ error: 'Unknown resource' }, { status: 400 });
     }
   } catch (err: unknown) {
-    await recordServerError('GET', resource, err);
-    return NextResponse.json({ error: err instanceof Error ? err.message : 'Unknown error' }, { status: 500 });
+    return handleDbError('GET', resource, err);
   }
 }
 
 export async function POST(request: Request) {
+  const auth = await requireApiAuth(request);
+  if (auth instanceof NextResponse) return auth;
+
   const { searchParams } = new URL(request.url);
   const resource = searchParams.get('resource');
-  const body = await request.json();
+
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return NextResponse.json({ error: 'صيغة JSON غير صالحة' }, { status: 400 });
+  }
+
+  const validated = validateDbPayload(resource, rawBody, 'create');
+  if (!validated.ok) {
+    return NextResponse.json({ error: validated.error }, { status: validated.status });
+  }
+  const body = validated.data as never;
 
   try {
-    switch (resource) {
+    switch (validated.resource) {
       case 'settings': {
         const existing = await prisma.settings.findFirst();
         if (existing) {
@@ -461,10 +514,11 @@ export async function POST(request: Request) {
         return NextResponse.json(item);
       }
       case 'dailyProduction': {
+        const prodData = validated.data as { date: string } & Record<string, unknown>;
         const item = await prisma.dailyProduction.upsert({
-          where: { date: body.date },
-          update: body,
-          create: body,
+          where: { date: prodData.date },
+          update: prodData as never,
+          create: prodData as never,
         });
         return NextResponse.json(item);
       }
@@ -489,12 +543,14 @@ export async function POST(request: Request) {
         return NextResponse.json(item);
       }
       case 'expansionPlans': {
-        const { months, ...planData } = body;
+        const { months, ...planData } = validated.data as {
+          months?: unknown[];
+        } & Record<string, unknown>;
         const item = await prisma.expansionPlan.create({
           data: {
             ...planData,
-            months: Array.isArray(months) ? { create: months } : undefined,
-          },
+            months: Array.isArray(months) ? { create: months as never[] } : undefined,
+          } as never,
           include: { months: { orderBy: { month: 'asc' } } },
         });
         return NextResponse.json(item);
@@ -560,23 +616,36 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: 'Unknown resource' }, { status: 400 });
     }
   } catch (err: unknown) {
-    await recordServerError('POST', resource, err);
-    return NextResponse.json({ error: err instanceof Error ? err.message : 'Unknown error' }, { status: 500 });
+    return handleDbError('POST', resource, err);
   }
 }
 
 export async function PUT(request: Request) {
+  const auth = await requireApiAuth(request);
+  if (auth instanceof NextResponse) return auth;
+
   const { searchParams } = new URL(request.url);
   const resource = searchParams.get('resource');
-  const id = Number(searchParams.get('id'));
-  const body = await request.json();
-  const cleanData = { ...body };
-  delete cleanData.id;
-  delete cleanData.createdAt;
-  delete cleanData.updatedAt;
+  const id = parsePositiveIntId(searchParams.get('id'));
+  if (!id) {
+    return NextResponse.json({ error: 'معرّف السجل (id) غير صالح' }, { status: 400 });
+  }
+
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return NextResponse.json({ error: 'صيغة JSON غير صالحة' }, { status: 400 });
+  }
+
+  const validated = validateDbPayload(resource, rawBody, 'update');
+  if (!validated.ok) {
+    return NextResponse.json({ error: validated.error }, { status: validated.status });
+  }
+  const cleanData = validated.data as never;
 
   try {
-    switch (resource) {
+    switch (validated.resource) {
       case 'settings': {
         const updated = await prisma.settings.update({ where: { id }, data: cleanData });
         return NextResponse.json(updated);
@@ -614,7 +683,9 @@ export async function PUT(request: Request) {
         return NextResponse.json(updated);
       }
       case 'expansionPlans': {
-        const { months, ...planData } = cleanData;
+        const { months, ...planData } = validated.data as {
+          months?: unknown[];
+        } & Record<string, unknown>;
         if (Array.isArray(months)) {
           await prisma.expansionPlanMonth.deleteMany({ where: { planId: id } });
         }
@@ -622,8 +693,8 @@ export async function PUT(request: Request) {
           where: { id },
           data: {
             ...planData,
-            months: Array.isArray(months) ? { create: months } : undefined,
-          },
+            months: Array.isArray(months) ? { create: months as never[] } : undefined,
+          } as never,
           include: { months: { orderBy: { month: 'asc' } } },
         });
         return NextResponse.json(updated);
@@ -680,8 +751,7 @@ export async function PUT(request: Request) {
         return NextResponse.json({ error: 'Unknown resource' }, { status: 400 });
     }
   } catch (err: unknown) {
-    await recordServerError('PUT', resource, err);
-    return NextResponse.json({ error: err instanceof Error ? err.message : 'Unknown error' }, { status: 500 });
+    return handleDbError('PUT', resource, err);
   }
 }
 
@@ -689,7 +759,17 @@ export async function DELETE(request: Request) {
   const { searchParams } = new URL(request.url);
   const resource = searchParams.get('resource');
   const clearAll = searchParams.get('clear') === 'true';
-  const id = Number(searchParams.get('id'));
+
+  const auth = await requireApiAuth(request, clearAll ? { role: 'admin' } : undefined);
+  if (auth instanceof NextResponse) return auth;
+
+  if (!clearAll) {
+    const validId = parsePositiveIntId(searchParams.get('id'));
+    if (!validId) {
+      return NextResponse.json({ error: 'معرّف السجل (id) غير صالح' }, { status: 400 });
+    }
+  }
+  const id = parsePositiveIntId(searchParams.get('id')) || 0;
 
   try {
     if (clearAll) {
@@ -829,7 +909,6 @@ export async function DELETE(request: Request) {
         return NextResponse.json({ error: 'Unknown resource' }, { status: 400 });
     }
   } catch (err: unknown) {
-    await recordServerError('DELETE', resource, err);
-    return NextResponse.json({ error: err instanceof Error ? err.message : 'Unknown error' }, { status: 500 });
+    return handleDbError('DELETE', resource, err);
   }
 }

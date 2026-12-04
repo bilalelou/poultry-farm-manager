@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { NextResponse } from 'next/server';
+
 const PRISMA_MODELS = [
   'settings',
   'incubatorBatch',
@@ -37,7 +39,7 @@ type ModelDelegate = {
 };
 
 type MockTx = Record<PrismaModelName, ModelDelegate> & {
-  $executeRawUnsafe: ReturnType<typeof vi.fn>;
+  $executeRaw: ReturnType<typeof vi.fn>;
 };
 
 type MockPrismaClient = Record<PrismaModelName, ModelDelegate> & {
@@ -85,8 +87,8 @@ const { mockPrisma, executedRawSql } = vi.hoisted(() => {
 
   const txProxy: MockTx = {
     ...delegates,
-    $executeRawUnsafe: vi.fn(async (sql: string) => {
-      rawCalls.push(sql);
+    $executeRaw: vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      rawCalls.push(`${strings.join('?')}:${JSON.stringify(values)}`);
       return 1;
     }),
   };
@@ -102,14 +104,39 @@ const { mockPrisma, executedRawSql } = vi.hoisted(() => {
   };
 });
 
+const authState = vi.hoisted(() => ({
+  authenticated: true,
+  role: 'admin',
+}));
+
 vi.mock('@/lib/prisma', () => ({
   prisma: mockPrisma,
+}));
+
+vi.mock('@/lib/auth-server', () => ({
+  requireApiAuth: vi.fn(async (_req: Request, opts?: { role?: 'admin' }) => {
+    if (!authState.authenticated) {
+      return NextResponse.json({ error: 'غير مصرح', code: 'UNAUTHORIZED' }, { status: 401 });
+    }
+    if (opts?.role && authState.role !== opts.role) {
+      return NextResponse.json({ error: 'ممنوع', code: 'FORBIDDEN' }, { status: 403 });
+    }
+    return {
+      id: 1,
+      username: 'admin',
+      displayName: 'المدير',
+      role: authState.role,
+      tokenVersion: 1,
+    };
+  }),
 }));
 
 import { GET, POST } from '../route';
 
 describe('/api/backup — التصدير والاستيراد الكامل للنسخة الاحتياطية', () => {
   beforeEach(() => {
+    authState.authenticated = true;
+    authState.role = 'admin';
     executedRawSql.length = 0;
     for (const model of PRISMA_MODELS) {
       mockPrisma[model].findMany.mockReset();
@@ -125,7 +152,7 @@ describe('/api/backup — التصدير والاستيراد الكامل لل�
     mockPrisma.payableDebt.findMany.mockResolvedValue([{ id: 1, creditorName: 'مورد علف' }]);
     mockPrisma.customer.findMany.mockResolvedValue([{ id: 3, name: 'زبون 1' }]);
 
-    const response = await GET();
+    const response = await GET(new Request('http://localhost:3000/api/backup'));
     const json = await response.json();
 
     expect(response.status).toBe(200);
@@ -140,7 +167,7 @@ describe('/api/backup — التصدير والاستيراد الكامل لل�
     }
   });
 
-  it('POST يرفض الحمولة غير الصالحة برمز 400', async () => {
+  it('POST يرفض الحمولة غير الصالحة أو غير المدعومة برمز 400 ويرفض الحجم الزائد برمز 413', async () => {
     const req = new Request('http://localhost:3000/api/backup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -149,6 +176,25 @@ describe('/api/backup — التصدير والاستيراد الكامل لل�
 
     const response = await POST(req);
     expect(response.status).toBe(400);
+
+    const unknownKeyReq = new Request('http://localhost:3000/api/backup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ unknownEvilTable: [{ hack: true }] }),
+    });
+    const unknownRes = await POST(unknownKeyReq);
+    expect(unknownRes.status).toBe(400);
+
+    const oversizeReq = new Request('http://localhost:3000/api/backup', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': String(11 * 1024 * 1024),
+      },
+      body: '{}',
+    });
+    const oversizeRes = await POST(oversizeReq);
+    expect(oversizeRes.status).toBe(413);
   });
 
   it('POST ينفذ الاسترجاع داخل معاملة ذرية وينظف الحقول المتداخلة ويعيد ضبط تسلسل الـ 24 جدولاً', async () => {
@@ -211,5 +257,25 @@ describe('/api/backup — التصدير والاستيراد الكامل لل�
     // التحقق من إعادة ضبط تسلسل SERIAL لجميع الجداول الـ 25
     expect(executedRawSql).toHaveLength(25);
     expect(executedRawSql.every((sql) => sql.includes('pg_get_serial_sequence'))).toBe(true);
+  });
+
+  it('يرفض الطلبات غير المصادق عليها أو غير المخولة بصلاحية المدير', async () => {
+    authState.authenticated = false;
+    const unauthGet = await GET(new Request('http://localhost:3000/api/backup'));
+    expect(unauthGet.status).toBe(401);
+
+    const unauthPost = await POST(
+      new Request('http://localhost:3000/api/backup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      })
+    );
+    expect(unauthPost.status).toBe(401);
+
+    authState.authenticated = true;
+    authState.role = 'user';
+    const forbiddenGet = await GET(new Request('http://localhost:3000/api/backup'));
+    expect(forbiddenGet.status).toBe(403);
   });
 });

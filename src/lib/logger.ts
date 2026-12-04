@@ -39,6 +39,7 @@ export async function logSystemEvent(params: {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(entry),
     });
+    if (res.status === 401) return;
     if (!res.ok) throw new Error('Failed to save log to DB');
   } catch {
     // حفظ محلياً إذا تعذر الاتصال بالسيرفر

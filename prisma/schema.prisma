@@ -394,3 +394,16 @@ model VaccinationRecord {
   notes          String?
   createdAt      DateTime @default(now())
 }
+
+// === حسابات المستخدمين والمصادقة ===
+model User {
+  id           Int      @id @default(autoincrement())
+  username     String   @unique
+  displayName  String   @default("المدير")
+  passwordHash String
+  role         String   @default("admin") // admin | user
+  tokenVersion Int      @default(1)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}

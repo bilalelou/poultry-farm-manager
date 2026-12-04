@@ -1,5 +1,10 @@
 import { NextResponse } from 'next/server';
+import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
+import { requireApiAuth } from '@/lib/auth-server';
+import { backupPayloadSchema } from '@/lib/validation';
+
+const MAX_BACKUP_BYTES = 10 * 1024 * 1024; // 10 MB
 
 const ALL_TABLES = [
   'Settings',
@@ -53,7 +58,10 @@ function cleanRow(
   return copy;
 }
 
-export async function GET() {
+export async function GET(request: Request) {
+  const auth = await requireApiAuth(request, { role: 'admin' });
+  if (auth instanceof NextResponse) return auth;
+
   try {
     const [
       settings,
@@ -138,18 +146,47 @@ export async function GET() {
       systemLogs,
       vaccinationRecords,
     });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Export error';
-    return NextResponse.json({ error: message }, { status: 500 });
+  } catch {
+    return NextResponse.json({ error: 'تعذر تصدير النسخة الاحتياطية حالياً' }, { status: 500 });
   }
 }
 
 export async function POST(request: Request) {
+  const auth = await requireApiAuth(request, { role: 'admin' });
+  if (auth instanceof NextResponse) return auth;
+
   try {
-    const data = (await request.json()) as Record<string, unknown>;
-    if (!data || typeof data !== 'object') {
-      return NextResponse.json({ error: 'ملف النسخة الاحتياطية غير صالح' }, { status: 400 });
+    const contentLength = Number(request.headers.get('content-length') || 0);
+    if (Number.isFinite(contentLength) && contentLength > MAX_BACKUP_BYTES) {
+      return NextResponse.json(
+        { error: 'حجم ملف النسخة الاحتياطية يتجاوز الحد الأقصى (10 ميجابايت)' },
+        { status: 413 }
+      );
     }
+
+    const rawText = await request.text();
+    if (rawText.length > MAX_BACKUP_BYTES) {
+      return NextResponse.json(
+        { error: 'حجم ملف النسخة الاحتياطية يتجاوز الحد الأقصى (10 ميجابايت)' },
+        { status: 413 }
+      );
+    }
+
+    let rawJson: unknown;
+    try {
+      rawJson = JSON.parse(rawText);
+    } catch {
+      return NextResponse.json({ error: 'ملف النسخة الاحتياطية غير صالح (JSON)' }, { status: 400 });
+    }
+
+    const parsedBackup = backupPayloadSchema.safeParse(rawJson);
+    if (!parsedBackup.success) {
+      return NextResponse.json(
+        { error: 'بنية ملف النسخة الاحتياطية غير صالحة أو تحتوي على حقول غير مدعومة' },
+        { status: 400 }
+      );
+    }
+    const data = parsedBackup.data as Record<string, unknown>;
 
     await prisma.$transaction(async (tx) => {
       const insertTable = async (
@@ -204,9 +241,9 @@ export async function POST(request: Request) {
 
       // مزامنة تسلسل الأرقام التلقائية (SERIAL sequences) في PostgreSQL بعد استيراد المعرّفات
       for (const table of ALL_TABLES) {
-        await tx.$executeRawUnsafe(
-          `SELECT setval(pg_get_serial_sequence('"${table}"', 'id'), COALESCE((SELECT MAX(id) FROM "${table}"), 0) + 1, false);`
-        );
+        const quotedTable = Prisma.raw(`"${table}"`);
+        const tableIdentifier = `"${table}"`;
+        await tx.$executeRaw`SELECT setval(pg_get_serial_sequence(${tableIdentifier}, 'id'), COALESCE((SELECT MAX(id) FROM ${quotedTable}), 0) + 1, false);`;
       }
     });
 
@@ -225,6 +262,6 @@ export async function POST(request: Request) {
         },
       });
     } catch {}
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json({ error: 'تعذر استيراد النسخة الاحتياطية' }, { status: 500 });
   }
 }

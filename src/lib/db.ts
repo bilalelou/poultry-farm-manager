@@ -31,6 +31,13 @@ import type {
 import { db as localDexieDb } from './db-local';
 import { logSystemEvent } from './logger';
 
+class UnauthorizedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UnauthorizedError';
+  }
+}
+
 async function fetchApi<T>(resource: string, options?: RequestInit): Promise<T> {
   const res = await fetch(`/api/db?resource=${resource}`, {
     ...options,
@@ -39,6 +46,13 @@ async function fetchApi<T>(resource: string, options?: RequestInit): Promise<T> 
       ...options?.headers,
     },
   });
+  if (res.status === 401) {
+    if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+      const next = encodeURIComponent(window.location.pathname + window.location.search);
+      window.location.href = `/login?next=${next}`;
+    }
+    throw new UnauthorizedError('غير مصرح — يرجى تسجيل الدخول أولاً');
+  }
   if (!res.ok) {
     let errDetail = res.statusText;
     try {
@@ -91,7 +105,8 @@ function createTableHandler<T extends { id?: number }>(resource: string, localTa
     toArray: async (): Promise<T[]> => {
       try {
         return await fetchApi<T[]>(resource);
-      } catch {
+      } catch (err) {
+        if (err instanceof UnauthorizedError) return [];
         return await localTable.toArray();
       }
     },
@@ -102,7 +117,8 @@ function createTableHandler<T extends { id?: number }>(resource: string, localTa
           const rec = item as T & { batchCode?: string; name?: string };
           return rec.id === Number(id) || (typeof id === 'string' && (rec.batchCode === id || rec.name === id));
         });
-      } catch {
+      } catch (err) {
+        if (err instanceof UnauthorizedError) return undefined;
         return localTable.get ? await localTable.get(id as never) : undefined;
       }
     },
@@ -113,7 +129,8 @@ function createTableHandler<T extends { id?: number }>(resource: string, localTa
           body: JSON.stringify(data),
         });
         return created.id ?? 0;
-      } catch {
+      } catch (err) {
+        if (err instanceof UnauthorizedError) throw err;
         return localTable.add ? Number(await localTable.add(data as never)) || 0 : 0;
       }
     },
@@ -122,7 +139,9 @@ function createTableHandler<T extends { id?: number }>(resource: string, localTa
         await fetchApi(resource, {
           method: 'POST',
           body: JSON.stringify(item),
-        }).catch(() => { });
+        }).catch((err) => {
+          if (err instanceof UnauthorizedError) throw err;
+        });
       }
       return localTable.bulkAdd ? localTable.bulkAdd(dataArr as never[]).catch(() => { }) : undefined;
     },
@@ -133,28 +152,33 @@ function createTableHandler<T extends { id?: number }>(resource: string, localTa
           method: 'PUT',
           body: JSON.stringify(data),
         });
-      } catch {
+      } catch (err) {
+        if (err instanceof UnauthorizedError) throw err;
         return localTable.update ? await localTable.update(id as never, data as never) : undefined;
       }
     },
     delete: async (id: number): Promise<unknown> => {
       try {
         return await fetchApi(`${resource}&id=${id}`, { method: 'DELETE' });
-      } catch {
+      } catch (err) {
+        if (err instanceof UnauthorizedError) throw err;
         return localTable.delete ? await localTable.delete(id as never) : undefined;
       }
     },
     clear: async (): Promise<unknown> => {
       try {
         await fetchApi(`${resource}&clear=true`, { method: 'DELETE' });
-      } catch { }
+      } catch (err) {
+        if (err instanceof UnauthorizedError) throw err;
+      }
       return localTable.clear ? localTable.clear() : Promise.resolve();
     },
     count: async (): Promise<number> => {
       try {
         const all = await fetchApi<T[]>(resource);
         return all.length;
-      } catch {
+      } catch (err) {
+        if (err instanceof UnauthorizedError) return 0;
         return await localTable.count();
       }
     },
@@ -168,7 +192,8 @@ function createTableHandler<T extends { id?: number }>(resource: string, localTa
               const bv = (b as Record<string, unknown>)[key];
               return String(bv ?? '') > String(av ?? '') ? 1 : -1;
             });
-          } catch {
+          } catch (err) {
+            if (err instanceof UnauthorizedError) return [];
             return localTable.orderBy ? await localTable.orderBy(key).reverse().toArray() : [];
           }
         },
@@ -181,7 +206,8 @@ function createTableHandler<T extends { id?: number }>(resource: string, localTa
             const bv = (b as Record<string, unknown>)[key];
             return String(av ?? '') > String(bv ?? '') ? 1 : -1;
           });
-        } catch {
+        } catch (err) {
+          if (err instanceof UnauthorizedError) return [];
           return localTable.orderBy ? await localTable.orderBy(key).toArray() : [];
         }
       },
@@ -191,7 +217,8 @@ function createTableHandler<T extends { id?: number }>(resource: string, localTa
         sortBy: async (sortKey: string): Promise<T[]> => {
           try {
             return await fetchApi<T[]>(`${resource}&${key}=${val}`);
-          } catch {
+          } catch (err) {
+            if (err instanceof UnauthorizedError) return [];
             return localTable.where ? await localTable.where(key).equals(val as never).sortBy(sortKey) : [];
           }
         },
@@ -209,7 +236,8 @@ function createTableHandler<T extends { id?: number }>(resource: string, localTa
         try {
           const res = await fetchApi<T | T[]>(resource);
           return Array.isArray(res) ? res[0] : res;
-        } catch {
+        } catch (err) {
+          if (err instanceof UnauthorizedError) return undefined;
           return localTable.toCollection ? await localTable.toCollection().first() : undefined;
         }
       },
@@ -357,9 +385,9 @@ export const db = {
     toArray: async () => [],
     get: async () => undefined,
     add: async () => 1,
-    update: async () => {},
-    delete: async () => {},
-    clear: async () => {},
+    update: async () => { },
+    delete: async () => { },
+    clear: async () => { },
     count: async () => 0,
   }),
   alerts: localDexieDb.alerts,

@@ -490,6 +490,7 @@ export interface CoopFoundingDocsConfig {
   totalShares?: number;
   shareValue?: number;
   founders?: FounderMemberItem[];
+  creationStepsStatus?: Record<string, boolean>;
 }
 
 export interface CooperativeProfile {

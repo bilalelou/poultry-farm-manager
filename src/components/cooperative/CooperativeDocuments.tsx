@@ -3,6 +3,12 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { Card, Badge, Modal } from '@/components/ui';
 import { db } from '@/lib/db';
+import {
+  escapeHtml,
+  extractPlainTextFromHtml,
+  sanitizeCooperativeHtml,
+  sanitizeFilename,
+} from '@/lib/html-sanitize';
 import type {
   CooperativeProfile,
   CooperativeMember,
@@ -25,7 +31,26 @@ import {
   Plus,
   Trash2,
   AlertTriangle,
+  Clock,
 } from 'lucide-react';
+
+interface CoopCreationStepDef {
+  id: string;
+  order: number;
+  title: string;
+  description: string;
+  legalRef: string;
+}
+
+const DEFAULT_COOP_STEPS_STATUS: Record<string, boolean> = {
+  name_approval: false,
+  docs_preparation: false,
+  signatures_legalization: false,
+  bank_deposit: false,
+  local_authority: false,
+  court_registry: false,
+  tax_bank_activation: false,
+};
 
 interface CooperativeDocumentsProps {
   profile: CooperativeProfile;
@@ -135,6 +160,21 @@ export default function CooperativeDocuments({ profile, onProfileUpdated }: Coop
       : DEFAULT_FOUNDERS
   );
 
+  // Cooperative creation steps status (true = تم, false = غير تم)
+  const [creationStepsStatus, setCreationStepsStatus] = useState<Record<string, boolean>>(() => ({
+    ...DEFAULT_COOP_STEPS_STATUS,
+    ...(initialCfg.creationStepsStatus && typeof initialCfg.creationStepsStatus === 'object'
+      ? initialCfg.creationStepsStatus
+      : {}),
+  }));
+
+  function toggleCreationStep(stepId: string) {
+    setCreationStepsStatus(prev => ({
+      ...prev,
+      [stepId]: !prev[stepId],
+    }));
+  }
+
   const totalShares = founders.reduce((acc, cur) => acc + (Number(cur.shares) || 0), 0);
   const totalCapital = founders.reduce((acc, cur) => acc + (Number(cur.subscribedAmount) || 0), 0);
   const totalPaidCapital = founders.reduce((acc, cur) => acc + (Number(cur.paidAmount) || 0), 0);
@@ -202,6 +242,7 @@ export default function CooperativeDocuments({ profile, onProfileUpdated }: Coop
       totalShares,
       shareValue,
       founders,
+      creationStepsStatus,
     }),
     [
       coopName,
@@ -226,6 +267,7 @@ export default function CooperativeDocuments({ profile, onProfileUpdated }: Coop
       totalShares,
       shareValue,
       founders,
+      creationStepsStatus,
     ]
   );
 
@@ -333,20 +375,35 @@ export default function CooperativeDocuments({ profile, onProfileUpdated }: Coop
       founders[1] && !founders[1].fullName.includes('[') && founders[1].fullName.trim()
         ? founders[1].fullName.trim()
         : '';
-    const effectiveSecretary = sessionSecretary.trim() || secondFounderName || '........................';
-    const certSubtitle = nameCertRef.trim()
-      ? `<p style="font-size: 12px; color: #334155; margin: 4px 0 0 0;">رقم شهادة المصادقة على التسمية (ODCO): <strong>${nameCertRef.trim()}</strong></p>`
+    const effectiveSecretary = escapeHtml(
+      sessionSecretary.trim() || secondFounderName || '........................'
+    );
+    const safeCertRef = escapeHtml(nameCertRef.trim());
+    const certSubtitle = safeCertRef
+      ? `<p style="font-size: 12px; color: #334155; margin: 4px 0 0 0;">رقم شهادة المصادقة على التسمية (ODCO): <strong>${safeCertRef}</strong></p>`
       : '';
+    const eCleanCoopName = escapeHtml(cleanCoopName);
+    const eFullCoopTitle = escapeHtml(fullCoopTitle);
+    const eAssemblyDay = escapeHtml(assemblyDay);
+    const eAssemblyDate = escapeHtml(assemblyDate);
+    const eAssemblyStart = escapeHtml(assemblyTimeStart);
+    const eAssemblyEnd = escapeHtml(assemblyTimeEnd);
+    const eHqAddress = escapeHtml(headquartersAddress);
+    const eTerritorialScope = escapeHtml(territorialScope);
+    const eManagerName = escapeHtml(managerName);
+    const eManagerCin = escapeHtml(managerCin);
+    const eManagerMandate = escapeHtml(managerMandate);
+    const eCityPlace = escapeHtml(cityPlace);
 
     const foundersTableRows = founders
       .map(
         (f, idx) => `
       <tr>
         <td style="text-align: center; border: 1px solid #475569; padding: 6px;">${idx + 1}</td>
-        <td style="border: 1px solid #475569; padding: 6px; font-weight: bold;">${f.fullName}</td>
-        <td style="text-align: center; border: 1px solid #475569; padding: 6px;">${f.cin}</td>
-        <td style="text-align: center; border: 1px solid #475569; padding: 6px;">${f.role}</td>
-        <td style="text-align: center; border: 1px solid #475569; padding: 6px;">${f.shares}</td>
+        <td style="border: 1px solid #475569; padding: 6px; font-weight: bold;">${escapeHtml(f.fullName)}</td>
+        <td style="text-align: center; border: 1px solid #475569; padding: 6px;">${escapeHtml(f.cin)}</td>
+        <td style="text-align: center; border: 1px solid #475569; padding: 6px;">${escapeHtml(f.role)}</td>
+        <td style="text-align: center; border: 1px solid #475569; padding: 6px;">${escapeHtml(f.shares)}</td>
         <td style="border: 1px solid #475569; padding: 6px; width: 130px;"></td>
       </tr>
     `
@@ -358,15 +415,15 @@ export default function CooperativeDocuments({ profile, onProfileUpdated }: Coop
         <div style="text-align: center; border-bottom: 2px solid #1e3a8a; padding-bottom: 12px; margin-bottom: 18px;">
           <p style="font-size: 13px; color: #475569; margin: 0;">المملكة المغربية — ملف تأسيس تعاونية وفق القانون رقم 112.12 (الظهير الشريف رقم 1.14.189)</p>
           <h1 style="font-size: 22px; font-weight: 800; color: #1e3a8a; margin: 8px 0 4px 0;">محضر الجمع العام التأسيسي</h1>
-          <p style="font-size: 16px; font-weight: bold; color: #0284c7; margin: 0;">تعاونية: ${cleanCoopName}</p>
+          <p style="font-size: 16px; font-weight: bold; color: #0284c7; margin: 0;">تعاونية: ${eCleanCoopName}</p>
           ${certSubtitle}
         </div>
 
         <p style="text-align: justify; font-size: 13.5px; margin-bottom: 10px;">
-          في يوم <strong>${assemblyDay} ${assemblyDate}</strong> على الساعة <strong>${assemblyTimeStart}</strong>، انعقد بمقر <strong>${headquartersAddress}</strong>، الجمع العام التأسيسي لـ <strong>${fullCoopTitle}</strong> (في طور التأسيس)، وذلك طبقاً لمقتضيات القانون رقم 112.12 المتعلق بالتعاونيات ونصوصه التطبيقية.
+          في يوم <strong>${eAssemblyDay} ${eAssemblyDate}</strong> على الساعة <strong>${eAssemblyStart}</strong>، انعقد بمقر <strong>${eHqAddress}</strong>، الجمع العام التأسيسي لـ <strong>${eFullCoopTitle}</strong> (في طور التأسيس)، وذلك طبقاً لمقتضيات القانون رقم 112.12 المتعلق بالتعاونيات ونصوصه التطبيقية.
         </p>
         <p style="text-align: justify; font-size: 13.5px; margin-bottom: 14px;">
-          حضر هذا الاجتماع كافة الأعضاء المؤسسين البالغ عددهم <strong>${founders.length}</strong> أعضاء والمبينة أسماؤهم وتوقيعاتهم في الجدول المرفق أسفله. وبعد التحقق من استيفاء النصاب القانوني، تَرَأَس الجلسة السيد <strong>${managerName}</strong> (CIN: <strong>${managerCin}</strong>) وتولى كتابة محضرها السيد(ة) <strong>${effectiveSecretary}</strong>.
+          حضر هذا الاجتماع كافة الأعضاء المؤسسين البالغ عددهم <strong>${founders.length}</strong> أعضاء والمبينة أسماؤهم وتوقيعاتهم في الجدول المرفق أسفله. وبعد التحقق من استيفاء النصاب القانوني، تَرَأَس الجلسة السيد <strong>${eManagerName}</strong> (CIN: <strong>${eManagerCin}</strong>) وتولى كتابة محضرها السيد(ة) <strong>${effectiveSecretary}</strong>.
         </p>
 
         <h3 style="font-size: 15px; color: #1e3a8a; border-right: 4px solid #1e3a8a; padding-right: 8px; margin: 16px 0 8px 0;">جدول الأعمال:</h3>
@@ -382,13 +439,13 @@ export default function CooperativeDocuments({ profile, onProfileUpdated }: Coop
           بعد افتتاح الجلسة ومناقشة كافة النقط المدرجة بجدول الأعمال، اتخذ الجمع العام التأسيسي بالإجماع القرارات التالية:
         </p>
         <ul style="font-size: 13.5px; margin: 0 22px 14px 0; padding: 0; line-height: 1.8;">
-          <li><strong>القرار الأول (المصادقة على التأسيس والنظام الأساسي):</strong> تمت تلاوة مشروع النظام الأساسي لـ <strong>${fullCoopTitle}</strong> المتكون من <strong>8 أبواب و35 مادة</strong> بنداً بنداً والمصادقة عليه بالإجماع دون تحفظ وفق مقتضيات القانون رقم 112.12${nameCertRef.trim() ? `، وبناءً على شهادة التسمية الصادرة عن مكتب تنمية التعاون رقم (<strong>${nameCertRef.trim()}</strong>)` : ''}، كتعاونية فلاحية تجمع بين تسويق المنتوجات وتقديم الخدمات وفق المادة 1 (غرضها الرئيسي تربية الدواجن، والأنشطة التكميلية تربية المواشي والأعلاف البديلة والتسويق)، ومدتها <strong>99 سنة</strong>، ومقرها الاجتماعي بـ <strong>${headquartersAddress}</strong>، ودائرتها الترابية في: <strong>${territorialScope}</strong>.</li>
-          <li><strong>القرار الثاني (رأس المال، الاكتتاب الكامل، والحصص العينية):</strong> المصادقة على لائحة الأعضاء المؤسسين البالغ عددهم <strong>${founders.length}</strong> والمكتتبين في <strong>كامل</strong> رأس المال المبدئي القابل للتغيير والمحدد في مبلغ <strong>${totalCapital} درهم</strong>، والمقسم إلى <strong>${totalShares} حصة</strong> اجتماعية اسمية بقيمة <strong>${shareValue} درهم</strong> لكل حصة. مع تسجيل تحرير مبلغ <strong>${totalPaidCapital} درهم</strong> عند التأسيس (بما لا يقل عن الربع 25% لكل عضو طبقاً للمادة 26) والتزام الأعضاء بتحرير الباقي داخل أجل أقصاه 3 سنوات، والتصريح بعدم تقديم أي <strong>حصص عينية</strong> عند التأسيس طبقاً للمادة 27 من القانون رقم 112.12.</li>
-          <li><strong>القرار الثالث (تعيين المسير وصلاحياته البنكية والإدارية):</strong> تعيين السيد <strong>${managerName}</strong>، الحامل للبطاقة الوطنية للتعريف رقم <strong>${managerCin}</strong>، مسيراً وحيداً للتعاونية لمدة <strong>${managerMandate}</strong> قابلة للتجديد طبقاً للمادة 47 من القانون رقم 112.12، مع تخويله كافة الصلاحيات القانونية والإدارية لإدارة شؤون التعاونية وتمثيلها أمام المحاكم والإدارات والأغيار، و<strong>فتح وتشغيل وإغلاق الحسابات البنكية والبريدية وتوقيع الشيكات والتحويلات المالية والأوراق التجارية بمفرده باسم التعاونية</strong>. وقد صرح المعني بالأمر بقبول هذه المهمة وبخلوه من أي مانع قانوني.</li>
-          <li><strong>القرار الرابع (التجميد البنكي وإجراءات التسجيل والإيداع القانوني):</strong> تفويض مسير التعاونية السيد <strong>${managerName}</strong> للقيام بجميع الإجراءات القانونية والإدارية، لا سيما: إيداع المبلغ المحرر (<strong>${totalPaidCapital} درهم</strong>) في <strong>حساب بنكي مجمد</strong> باسم التعاونية في طور التأسيس داخل أجل لا يتعدى <strong>خمسة (5) أيام</strong> من تاريخ تلقي الأموال طبقاً للمادة 8 من القانون 112.12 واستلام شهادة التجميد؛ وإيداع ملف التأسيس لدى السلطة المحلية المختصة؛ وتقييد التعاونية في <strong>السجل المحلي للتعاونيات</strong> بكتابة الضبط بالمحكمة الابتدائية المختصة طبقاً للمادة 9 من القانون 112.12، وإشعار مكتب تنمية التعاون والمصالح المختصة.</li>
+          <li><strong>القرار الأول (المصادقة على التأسيس والنظام الأساسي):</strong> تمت تلاوة مشروع النظام الأساسي لـ <strong>${eFullCoopTitle}</strong> المتكون من <strong>8 أبواب و35 مادة</strong> بنداً بنداً والمصادقة عليه بالإجماع دون تحفظ وفق مقتضيات القانون رقم 112.12${safeCertRef ? `، وبناءً على شهادة التسمية الصادرة عن مكتب تنمية التعاون رقم (<strong>${safeCertRef}</strong>)` : ''}، كتعاونية فلاحية تجمع بين تسويق المنتوجات وتقديم الخدمات وفق المادة 1 (غرضها الرئيسي تربية الدواجن، والأنشطة التكميلية تربية المواشي والأعلاف البديلة والتسويق)، ومدتها <strong>99 سنة</strong>، ومقرها الاجتماعي بـ <strong>${eHqAddress}</strong>، ودائرتها الترابية في: <strong>${eTerritorialScope}</strong>.</li>
+          <li><strong>القرار الثاني (رأس المال، الاكتتاب الكامل، والحصص العينية):</strong> المصادقة على لائحة الأعضاء المؤسسين البالغ عددهم <strong>${founders.length}</strong> والمكتتبين في <strong>كامل</strong> رأس المال المبدئي القابل للتغيير والمحدد في مبلغ <strong>${escapeHtml(totalCapital)} درهم</strong>، والمقسم إلى <strong>${escapeHtml(totalShares)} حصة</strong> اجتماعية اسمية بقيمة <strong>${escapeHtml(shareValue)} درهم</strong> لكل حصة. مع تسجيل تحرير مبلغ <strong>${escapeHtml(totalPaidCapital)} درهم</strong> عند التأسيس (بما لا يقل عن الربع 25% لكل عضو طبقاً للمادة 26) والتزام الأعضاء بتحرير الباقي داخل أجل أقصاه 3 سنوات، والتصريح بعدم تقديم أي <strong>حصص عينية</strong> عند التأسيس طبقاً للمادة 27 من القانون رقم 112.12.</li>
+          <li><strong>القرار الثالث (تعيين المسير وصلاحياته البنكية والإدارية):</strong> تعيين السيد <strong>${eManagerName}</strong>، الحامل للبطاقة الوطنية للتعريف رقم <strong>${eManagerCin}</strong>، مسيراً وحيداً للتعاونية لمدة <strong>${eManagerMandate}</strong> قابلة للتجديد طبقاً للمادة 47 من القانون رقم 112.12، مع تخويله كافة الصلاحيات القانونية والإدارية لإدارة شؤون التعاونية وتمثيلها أمام المحاكم والإدارات والأغيار، و<strong>فتح وتشغيل وإغلاق الحسابات البنكية والبريدية وتوقيع الشيكات والتحويلات المالية والأوراق التجارية بمفرده باسم التعاونية</strong>. وقد صرح المعني بالأمر بقبول هذه المهمة وبخلوه من أي مانع قانوني.</li>
+          <li><strong>القرار الرابع (التجميد البنكي وإجراءات التسجيل والإيداع القانوني):</strong> تفويض مسير التعاونية السيد <strong>${eManagerName}</strong> للقيام بجميع الإجراءات القانونية والإدارية، لا سيما: إيداع المبلغ المحرر (<strong>${escapeHtml(totalPaidCapital)} درهم</strong>) في <strong>حساب بنكي مجمد</strong> باسم التعاونية في طور التأسيس داخل أجل لا يتعدى <strong>خمسة (5) أيام</strong> من تاريخ تلقي الأموال طبقاً للمادة 8 من القانون 112.12 واستلام شهادة التجميد؛ وإيداع ملف التأسيس لدى السلطة المحلية المختصة؛ وتقييد التعاونية في <strong>السجل المحلي للتعاونيات</strong> بكتابة الضبط بالمحكمة الابتدائية المختصة طبقاً للمادة 9 من القانون 112.12، وإشعار مكتب تنمية التعاون والمصالح المختصة.</li>
         </ul>
 
-        <p style="font-size: 13.5px; margin-top: 10px;">وإذ لم تبق أي نقطة أخرى في جدول الأعمال، رُفِعَت الجلسة على الساعة <strong>${assemblyTimeEnd}</strong> من نفس اليوم، وحُرّر هذا المحضر ليدلى به عند الاقتضاء.</p>
+        <p style="font-size: 13.5px; margin-top: 10px;">وإذ لم تبق أي نقطة أخرى في جدول الأعمال، رُفِعَت الجلسة على الساعة <strong>${eAssemblyEnd}</strong> من نفس اليوم، وحُرّر هذا المحضر ليدلى به عند الاقتضاء.</p>
 
         <h3 style="font-size: 15px; color: #1e3a8a; margin: 18px 0 8px 0;">توقيعات الأعضاء المؤسسين الحاضرين:</h3>
         <table style="width: 100%; border-collapse: collapse; font-size: 12.5px; margin-bottom: 18px;">
@@ -407,11 +464,11 @@ export default function CooperativeDocuments({ profile, onProfileUpdated }: Coop
           </tbody>
         </table>
 
-        <p style="font-size: 13.5px; font-weight: bold; margin: 14px 0 10px 0;">حرر بـ ${cityPlace} في ${assemblyDate}</p>
+        <p style="font-size: 13.5px; font-weight: bold; margin: 14px 0 10px 0;">حرر بـ ${eCityPlace} في ${eAssemblyDate}</p>
         <div style="margin-top: 10px; display: flex; justify-content: space-between; gap: 20px; font-size: 13.5px; font-weight: bold;">
           <div style="text-align: center; min-width: 220px;">
             <p style="margin: 0 0 32px 0;">إمضاء رئيس الجلسة ومسير التعاونية (مصادق عليه)</p>
-            <p style="margin: 0; font-weight: normal;">السيد: ${managerName}</p>
+            <p style="margin: 0; font-weight: normal;">السيد: ${eManagerName}</p>
           </div>
           <div style="text-align: center; min-width: 220px;">
             <p style="margin: 0 0 32px 0;">إمضاء كاتب الجلسة</p>
@@ -424,22 +481,32 @@ export default function CooperativeDocuments({ profile, onProfileUpdated }: Coop
 
   // Document 2: النظام الأساسي للتعاونية (نموذج شامل من 35 مادة في 8 أبواب متوافق مع القانون 112.12 ونموذج ODCO)
   function generateDoc2HTML(): string {
-    const certSnippet = nameCertRef.trim()
-      ? `، والمصادق على تسميتها بموجب شهادة التسمية الصادرة عن مكتب تنمية التعاون تحت رقم (<strong>${nameCertRef.trim()}</strong>)`
+    const safeCertRef = escapeHtml(nameCertRef.trim());
+    const certSnippet = safeCertRef
+      ? `، والمصادق على تسميتها بموجب شهادة التسمية الصادرة عن مكتب تنمية التعاون تحت رقم (<strong>${safeCertRef}</strong>)`
       : '';
-    const certSubtitle = nameCertRef.trim()
-      ? `<p style="font-size: 12px; color: #334155; margin: 4px 0 0 0;">رقم شهادة المصادقة على التسمية (ODCO): <strong>${nameCertRef.trim()}</strong></p>`
+    const certSubtitle = safeCertRef
+      ? `<p style="font-size: 12px; color: #334155; margin: 4px 0 0 0;">رقم شهادة المصادقة على التسمية (ODCO): <strong>${safeCertRef}</strong></p>`
       : '';
+    const eCleanCoopName = escapeHtml(cleanCoopName);
+    const eFullCoopTitle = escapeHtml(fullCoopTitle);
+    const eHqAddress = escapeHtml(headquartersAddress);
+    const eTerritorialScope = escapeHtml(territorialScope);
+    const eManagerMandate = escapeHtml(managerMandate);
+    const eManagerName = escapeHtml(managerName);
+    const eManagerCin = escapeHtml(managerCin);
+    const eCityPlace = escapeHtml(cityPlace);
+    const eAssemblyDate = escapeHtml(assemblyDate);
 
     const foundersSignatures = founders
       .map(
         (f, idx) => `
       <tr>
         <td style="text-align: center; border: 1px solid #475569; padding: 6px;">${idx + 1}</td>
-        <td style="border: 1px solid #475569; padding: 6px; font-weight: bold;">${f.fullName}</td>
-        <td style="text-align: center; border: 1px solid #475569; padding: 6px;">${f.cin}</td>
-        <td style="border: 1px solid #475569; padding: 6px; font-size: 12px;">${f.address}</td>
-        <td style="text-align: center; border: 1px solid #475569; padding: 6px;">${f.shares}</td>
+        <td style="border: 1px solid #475569; padding: 6px; font-weight: bold;">${escapeHtml(f.fullName)}</td>
+        <td style="text-align: center; border: 1px solid #475569; padding: 6px;">${escapeHtml(f.cin)}</td>
+        <td style="border: 1px solid #475569; padding: 6px; font-size: 12px;">${escapeHtml(f.address)}</td>
+        <td style="text-align: center; border: 1px solid #475569; padding: 6px;">${escapeHtml(f.shares)}</td>
         <td style="border: 1px solid #475569; padding: 6px; width: 120px;"></td>
       </tr>
     `
@@ -451,19 +518,19 @@ export default function CooperativeDocuments({ profile, onProfileUpdated }: Coop
         <div style="text-align: center; border-bottom: 2px solid #1e3a8a; padding-bottom: 14px; margin-bottom: 18px;">
           <p style="font-size: 13px; color: #475569; margin: 0;">المملكة المغربية — وفق مقتضيات القانون رقم 112.12 المتعلق بالتعاونيات (الظهير الشريف رقم 1.14.189)</p>
           <h1 style="font-size: 22px; font-weight: 800; color: #1e3a8a; margin: 8px 0 4px 0;">النظام الأساسي للتعاونية</h1>
-          <p style="font-size: 16px; font-weight: bold; color: #0284c7; margin: 0;">تعاونية: ${cleanCoopName}</p>
+          <p style="font-size: 16px; font-weight: bold; color: #0284c7; margin: 0;">تعاونية: ${eCleanCoopName}</p>
           ${certSubtitle}
         </div>
 
         <h3 style="font-size: 15px; color: #1e3a8a; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; margin-top: 14px;">الباب الأول: التأسيس، التسمية، الصنف، المقر، الدائرة الترابية، المدة، والغرض</h3>
         <p style="font-size: 13px; text-align: justify; margin: 6px 0;">
-          <strong>المادة 1 (التأسيس والتسمية):</strong> تؤسس بين الأعضاء المؤسسين الموقعة أسماؤهم والمبينة هوياتهم الكاملة وأرقام بطائقهم الوطنية وعناوينهم الشخصية في الجدول المرفق بآخر هذا النظام الأساسي، وبين كل من سينخرط فيها لاحقاً، تعاونية خاضعة لمقتضيات القانون رقم 112.12 المتعلق بالتعاونيات، تحمل تسمية: <strong>${fullCoopTitle}</strong>${certSnippet}.
+          <strong>المادة 1 (التأسيس والتسمية):</strong> تؤسس بين الأعضاء المؤسسين الموقعة أسماؤهم والمبينة هوياتهم الكاملة وأرقام بطائقهم الوطنية وعناوينهم الشخصية في الجدول المرفق بآخر هذا النظام الأساسي، وبين كل من سينخرط فيها لاحقاً، تعاونية خاضعة لمقتضيات القانون رقم 112.12 المتعلق بالتعاونيات، تحمل تسمية: <strong>${eFullCoopTitle}</strong>${certSnippet}.
         </p>
         <p style="font-size: 13px; text-align: justify; margin: 6px 0;">
           <strong>المادة 2 (الصنف القانوني والمبادئ التعاونية):</strong> تكتسي التعاونية الصبغة الفلاحية وتندرج ضمن التعاونيات التي تجمع بين تثمين وتسويق منتجات أعضائها وتزويدهم بعوامل الإنتاج والخدمات الفلاحية طبقاً للمادة 1 من القانون رقم 112.12. وتزاول نشاطها وفق المبادئ التعاونية العالمية، لا سيما: العضوية الاختيارية والمفتوحة، التسيير الديمقراطي (صوت واحد لكل عضو)، المساهمة الاقتصادية للأعضاء، الاستقلال الذاتي، التربية والتكوين، التعاون بين التعاونيات، والالتزام نحو التنمية المحلية.
         </p>
         <p style="font-size: 13px; text-align: justify; margin: 6px 0;">
-          <strong>المادة 3 (المقر الاجتماعي والدائرة الترابية):</strong> يحدد المقر الاجتماعي للتعاونية بـ: <strong>${headquartersAddress}</strong>، وتمتد دائرتها الترابية إلى: <strong>${territorialScope}</strong>. ويمكن نقل المقر داخل الدائرة الترابية بقرار معلل من المسير بعد إشعار الأعضاء، أما نقله إلى خارج الدائرة الترابية فلا يتم إلا بقرار من الجمع العام غير العادي وتعديل هذا النظام الأساسي.
+          <strong>المادة 3 (المقر الاجتماعي والدائرة الترابية):</strong> يحدد المقر الاجتماعي للتعاونية بـ: <strong>${eHqAddress}</strong>، وتمتد دائرتها الترابية إلى: <strong>${eTerritorialScope}</strong>. ويمكن نقل المقر داخل الدائرة الترابية بقرار معلل من المسير بعد إشعار الأعضاء، أما نقله إلى خارج الدائرة الترابية فلا يتم إلا بقرار من الجمع العام غير العادي وتعديل هذا النظام الأساسي.
         </p>
         <p style="font-size: 13px; text-align: justify; margin: 6px 0;">
           <strong>المادة 4 (المدة):</strong> حددت مدة التعاونية في <strong>99 سنة</strong> تبتدئ من تاريخ تقييدها في السجل المحلي للتعاونيات لدى كتابة الضبط بالمحكمة الابتدائية المختصة، ما لم يتم حلها قبل الأوان أو تمديدها وفق المقتضيات القانونية والنظامية.
@@ -480,10 +547,10 @@ export default function CooperativeDocuments({ profile, onProfileUpdated }: Coop
 
         <h3 style="font-size: 15px; color: #1e3a8a; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; margin-top: 14px;">الباب الثاني: رأس المال القابل للتغيير والحصص الاجتماعية</h3>
         <p style="font-size: 13px; text-align: justify; margin: 6px 0;">
-          <strong>المادة 6 (رأس المال المبدئي وقابليته للتغيير):</strong> يحدد رأس المال المكتتب به عند التأسيس في مبلغ <strong>${totalCapital} درهم</strong>، مقسم إلى <strong>${totalShares} حصة</strong> اجتماعية اسمية، قيمة كل حصة <strong>${shareValue} درهم</strong>. ويُعد رأس مال التعاونية <strong>قابلاً للتغيير</strong>؛ إذ تجوز الزيادة فيه بانضمام أعضاء جدد أو باكتتاب حصص إضافية، كما يجوز تخفيضه نتيجة استرجاع الحصص بسبب الانسحاب أو الفصل أو الوفاة، شريطة ألا يقل بأي حال عن الحد الأدنى القانوني المحدد في <strong>1000 درهم</strong>، وألا ينزل عن ثلاثة أرباع (3/4) أعلى مبلغ بلغه رأس المال منذ التأسيس إلا بقرار استثنائي من الجمع العام غير العادي طبقاً للمادة 26 من القانون رقم 112.12.
+          <strong>المادة 6 (رأس المال المبدئي وقابليته للتغيير):</strong> يحدد رأس المال المكتتب به عند التأسيس في مبلغ <strong>${escapeHtml(totalCapital)} درهم</strong>، مقسم إلى <strong>${escapeHtml(totalShares)} حصة</strong> اجتماعية اسمية، قيمة كل حصة <strong>${escapeHtml(shareValue)} درهم</strong>. ويُعد رأس مال التعاونية <strong>قابلاً للتغيير</strong>؛ إذ تجوز الزيادة فيه بانضمام أعضاء جدد أو باكتتاب حصص إضافية، كما يجوز تخفيضه نتيجة استرجاع الحصص بسبب الانسحاب أو الفصل أو الوفاة، شريطة ألا يقل بأي حال عن الحد الأدنى القانوني المحدد في <strong>1000 درهم</strong>، وألا ينزل عن ثلاثة أرباع (3/4) أعلى مبلغ بلغه رأس المال منذ التأسيس إلا بقرار استثنائي من الجمع العام غير العادي طبقاً للمادة 26 من القانون رقم 112.12.
         </p>
         <p style="font-size: 13px; text-align: justify; margin: 6px 0;">
-          <strong>المادة 7 (الاكتتاب وتحرير الحصص):</strong> يلتزم كل عضو بالاكتتاب في <strong>حصة اجتماعية واحدة (${shareValue} درهم) على الأقل</strong> عند التأسيس أو الانخراط. وتُحرر الحصص النقدية بنسبة <strong>ربع قيمتها (25%) على الأقل</strong> عند الاكتتاب، على أن يتم تحرير الباقي بدفعة واحدة أو على دفعات داخل أجل أقصاه <strong>ثلاث (3) سنوات</strong> من تاريخ التقييد بالسجل المحلي أو تاريخ القبول، بناءً على طلب المسير.
+          <strong>المادة 7 (الاكتتاب وتحرير الحصص):</strong> يلتزم كل عضو بالاكتتاب في <strong>حصة اجتماعية واحدة (${escapeHtml(shareValue)} درهم) على الأقل</strong> عند التأسيس أو الانخراط. وتُحرر الحصص النقدية بنسبة <strong>ربع قيمتها (25%) على الأقل</strong> عند الاكتتاب، على أن يتم تحرير الباقي بدفعة واحدة أو على دفعات داخل أجل أقصاه <strong>ثلاث (3) سنوات</strong> من تاريخ التقييد بالسجل المحلي أو تاريخ القبول، بناءً على طلب المسير.
         </p>
         <p style="font-size: 13px; text-align: justify; margin: 6px 0;">
           <strong>المادة 8 (الحصص العينية ومكافأة رأس المال):</strong> يصرح الأعضاء المؤسسون أنه <strong>لم تُقدَّم أي حصص عينية</strong> عند التأسيس؛ وفي حال تقديم حصص عينية لاحقاً (عقارات أو تجهيزات أو منقولات)، يتم وصفها وتقييمها وجوباً وفق مسطرة التقييم المنصوص عليها في القانون رقم 112.12 ومصادقة الجمع العام غير العادي. ولا تمنح أي فائدة قارة على الحصص الاجتماعية ما لم يقرر الجمع العام العادي تخصيص مكافأة محدودة للحصص المحررة بالكامل ضمن السقف القانوني المسموح به.
@@ -540,7 +607,7 @@ export default function CooperativeDocuments({ profile, onProfileUpdated }: Coop
 
         <h3 style="font-size: 15px; color: #1e3a8a; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; margin-top: 14px;">الباب الخامس: التسيير والإدارة والرقابة</h3>
         <p style="font-size: 13px; text-align: justify; margin: 6px 0;">
-          <strong>المادة 24 (طريقة التسيير وتعيين المسير الأول):</strong> طبقاً لمقتضيات المادة 47 من القانون رقم 112.12، يتولى تسيير التعاونية <strong>مسير واحد</strong> يعينه الجمع العام لمدة <strong>${managerMandate}</strong> قابلة للتجديد (على ألا تتجاوز كل مدة انتداب ثلاث سنوات). وبموجب هذا النظام الأساسي ومحضر الجمع العام التأسيسي، عُيّن مسيراً أولاً للتعاونية السيد <strong>${managerName}</strong>، الحامل للبطاقة الوطنية للتعريف رقم <strong>${managerCin}</strong>، الذي يصرح بقبول المهمة وخلوه من أي مانع قانوني.
+          <strong>المادة 24 (طريقة التسيير وتعيين المسير الأول):</strong> طبقاً لمقتضيات المادة 47 من القانون رقم 112.12، يتولى تسيير التعاونية <strong>مسير واحد</strong> يعينه الجمع العام لمدة <strong>${eManagerMandate}</strong> قابلة للتجديد (على ألا تتجاوز كل مدة انتداب ثلاث سنوات). وبموجب هذا النظام الأساسي ومحضر الجمع العام التأسيسي، عُيّن مسيراً أولاً للتعاونية السيد <strong>${eManagerName}</strong>، الحامل للبطاقة الوطنية للتعريف رقم <strong>${eManagerCin}</strong>، الذي يصرح بقبول المهمة وخلوه من أي مانع قانوني.
         </p>
         <p style="font-size: 13px; text-align: justify; margin: 6px 0;">
           <strong>المادة 25 (صلاحيات المسير وحدودها):</strong> يتمتع المسير بكامل الصلاحيات القانونية والإدارية لإدارة شؤون التعاونية وتمثيلها، ولا سيما: (1) تمثيل التعاونية أمام المحاكم والإدارات العمومية والجماعات ومكتب تنمية التعاون والأغيار؛ (2) فتح وتشغيل وإغلاق الحسابات البنكية والبريدية وتوقيع الشيكات والتحويلات والأوراق التجارية باسم التعاونية؛ (3) إبرام عقود البيع والشراء والتوريد والشراكة وتوظيف المستخدمين؛ (4) إعداد الميزانية السنوية والقوائم التركيبية والتقريرين الأدبي والمالي ومسك السجلات الإلزامية. <strong>القيود:</strong> لا يجوز للمسير بيع أو رهن عقارات التعاونية أو الاقتراض بما يفوق السقف المحدد من الجمع العام أو منح كفالات إلا بإذن مسبق من الجمع العام.
@@ -582,7 +649,7 @@ export default function CooperativeDocuments({ profile, onProfileUpdated }: Coop
           <strong>المادة 35 (التصفية ومآل صافي الأصول):</strong> عند حل التعاونية، يعين الجمع العام غير العادي مصفياً أو عدة مصفين وتستمر الشخصية المعنوية للتعاونية طيلة فترة التصفية لإنجاز عملياتها. وبعد أداء الديون وتصفية الخصوم واسترجاع الأعضاء لقيمة حصصهم المحررة في حدود المتوفر دون تجاوز القيمة الاسمية، <strong>يُحظر توزيع الاحتياطي القانوني وصافي أصول التصفية على الأعضاء</strong>، بل يؤول وجوباً بقرار من الجمع العام إلى تعاونية أخرى ذات غرض مماثل أو إلى اتحاد تعاونيات أو إلى مكتب تنمية التعاون.
         </p>
 
-        <p style="font-size: 14px; font-weight: bold; margin-top: 18px;">حرر بـ ${cityPlace} في ${assemblyDate}</p>
+        <p style="font-size: 14px; font-weight: bold; margin-top: 18px;">حرر بـ ${eCityPlace} في ${eAssemblyDate}</p>
 
         <h3 style="font-size: 15px; color: #1e3a8a; margin: 15px 0 8px 0;">لائحة وتوقيعات جميع الأعضاء المؤسسين (مصادق عليها):</h3>
         <table style="width: 100%; border-collapse: collapse; font-size: 12px; margin-bottom: 18px;">
@@ -603,7 +670,7 @@ export default function CooperativeDocuments({ profile, onProfileUpdated }: Coop
 
         <div style="margin-top: 18px; font-size: 13px;">
           <p style="margin: 0 0 6px 0; font-weight: bold;">تصريح بقبول المهام — المسير الأول للتعاونية:</p>
-          <p style="margin: 0 0 28px 0; color: #334155;">أنا الموقع أسفله السيد <strong>${managerName}</strong> (CIN: <strong>${managerCin}</strong>)، أقر بموافقتي الصريحة على تعييني مسيراً أولاً لـ <strong>${fullCoopTitle}</strong> لمدة <strong>${managerMandate}</strong> وألتزم باحترام مقتضيات هذا النظام الأساسي والقانون رقم 112.12.</p>
+          <p style="margin: 0 0 28px 0; color: #334155;">أنا الموقع أسفله السيد <strong>${eManagerName}</strong> (CIN: <strong>${eManagerCin}</strong>)، أقر بموافقتي الصريحة على تعييني مسيراً أولاً لـ <strong>${eFullCoopTitle}</strong> لمدة <strong>${eManagerMandate}</strong> وألتزم باحترام مقتضيات هذا النظام الأساسي والقانون رقم 112.12.</p>
           <p style="margin: 0; text-align: left; font-weight: bold;">توقيع المسير (مصادق عليه): ...........................</p>
         </div>
       </div>
@@ -616,22 +683,31 @@ export default function CooperativeDocuments({ profile, onProfileUpdated }: Coop
     const totalPaid = founders.reduce((acc, cur) => acc + (Number(cur.paidAmount) || 0), 0);
     const totalSharesCount = founders.reduce((acc, cur) => acc + (Number(cur.shares) || 0), 0);
     const paidPct = totalSubscribed > 0 ? Math.round((totalPaid / totalSubscribed) * 100) : 0;
-    const certSubtitle = nameCertRef.trim()
-      ? `<p style="font-size: 12px; color: #334155; margin: 4px 0 0 0;">رقم شهادة المصادقة على التسمية (ODCO): <strong>${nameCertRef.trim()}</strong></p>`
+    const safeCertRef = escapeHtml(nameCertRef.trim());
+    const certSubtitle = safeCertRef
+      ? `<p style="font-size: 12px; color: #334155; margin: 4px 0 0 0;">رقم شهادة المصادقة على التسمية (ODCO): <strong>${safeCertRef}</strong></p>`
       : '';
+    const eCleanCoopName = escapeHtml(cleanCoopName);
+    const eFullCoopTitle = escapeHtml(fullCoopTitle);
+    const eHqAddress = escapeHtml(headquartersAddress);
+    const eTerritorialScope = escapeHtml(territorialScope);
+    const eCityPlace = escapeHtml(cityPlace);
+    const eAssemblyDate = escapeHtml(assemblyDate);
+    const eManagerName = escapeHtml(managerName);
+    const eManagerCin = escapeHtml(managerCin);
 
     const rows = founders
       .map(
         (f, idx) => `
       <tr>
         <td style="text-align: center; border: 1px solid #475569; padding: 6px;">${idx + 1}</td>
-        <td style="border: 1px solid #475569; padding: 6px; font-weight: bold;">${f.fullName}</td>
-        <td style="text-align: center; border: 1px solid #475569; padding: 6px;">${f.cin}</td>
-        <td style="border: 1px solid #475569; padding: 6px; font-size: 11.5px;">${f.address}</td>
+        <td style="border: 1px solid #475569; padding: 6px; font-weight: bold;">${escapeHtml(f.fullName)}</td>
+        <td style="text-align: center; border: 1px solid #475569; padding: 6px;">${escapeHtml(f.cin)}</td>
+        <td style="border: 1px solid #475569; padding: 6px; font-size: 11.5px;">${escapeHtml(f.address)}</td>
         <td style="text-align: center; border: 1px solid #475569; padding: 6px; font-size: 11.5px;">نقدية</td>
-        <td style="text-align: center; border: 1px solid #475569; padding: 6px; font-weight: bold;">${f.shares}</td>
-        <td style="text-align: center; border: 1px solid #475569; padding: 6px;">${f.subscribedAmount}</td>
-        <td style="text-align: center; border: 1px solid #475569; padding: 6px;">${f.paidAmount}</td>
+        <td style="text-align: center; border: 1px solid #475569; padding: 6px; font-weight: bold;">${escapeHtml(f.shares)}</td>
+        <td style="text-align: center; border: 1px solid #475569; padding: 6px;">${escapeHtml(f.subscribedAmount)}</td>
+        <td style="text-align: center; border: 1px solid #475569; padding: 6px;">${escapeHtml(f.paidAmount)}</td>
         <td style="border: 1px solid #475569; padding: 6px; width: 100px;"></td>
       </tr>
     `
@@ -643,21 +719,21 @@ export default function CooperativeDocuments({ profile, onProfileUpdated }: Coop
         <div style="text-align: center; border-bottom: 2px solid #1e3a8a; padding-bottom: 12px; margin-bottom: 16px;">
           <p style="font-size: 13px; color: #475569; margin: 0;">المملكة المغربية — ملف تأسيس تعاونية وفق القانون رقم 112.12 (نموذج السجل المحلي للتعاونيات وODCO)</p>
           <h1 style="font-size: 22px; font-weight: 800; color: #1e3a8a; margin: 8px 0 4px 0;">لائحة الأعضاء المؤسسين المكتتبين في رأس المال</h1>
-          <p style="font-size: 16px; font-weight: bold; color: #0284c7; margin: 0;">تعاونية: ${cleanCoopName}</p>
+          <p style="font-size: 16px; font-weight: bold; color: #0284c7; margin: 0;">تعاونية: ${eCleanCoopName}</p>
           ${certSubtitle}
         </div>
 
         <div style="background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 14px; margin-bottom: 12px; font-size: 12.5px; line-height: 1.75;">
-          <div><strong>تسمية التعاونية:</strong> ${fullCoopTitle} &nbsp;|&nbsp; <strong>القطاع والنشاط:</strong> الفلاحة (تربية الدواجن وتثمين المنتوجات الفلاحية)</div>
-          <div><strong>المقر الاجتماعي:</strong> ${headquartersAddress}</div>
-          <div><strong>الدائرة الترابية / الإقليم:</strong> ${territorialScope} &nbsp;|&nbsp; <strong>عدد الأعضاء المؤسسين:</strong> ${founders.length} أعضاء</div>
+          <div><strong>تسمية التعاونية:</strong> ${eFullCoopTitle} &nbsp;|&nbsp; <strong>القطاع والنشاط:</strong> الفلاحة (تربية الدواجن وتثمين المنتوجات الفلاحية)</div>
+          <div><strong>المقر الاجتماعي:</strong> ${eHqAddress}</div>
+          <div><strong>الدائرة الترابية / الإقليم:</strong> ${eTerritorialScope} &nbsp;|&nbsp; <strong>عدد الأعضاء المؤسسين:</strong> ${founders.length} أعضاء</div>
         </div>
 
         <div style="background-color: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 14px; margin-bottom: 15px; font-size: 12.5px; display: flex; flex-wrap: wrap; justify-content: space-around; gap: 8px; font-weight: bold;">
           <span>رأس المال المكتتب به: <span style="color: #1e3a8a;">${totalSubscribed} درهم</span></span>
           <span>المحرر عند التأسيس: <span style="color: #047857;">${totalPaid} درهم (${paidPct}%)</span></span>
           <span>عدد الحصص: <span style="color: #1e3a8a;">${totalSharesCount} حصة</span></span>
-          <span>القيمة الاسمية للحصة: <span style="color: #1e3a8a;">${shareValue} درهم</span></span>
+          <span>القيمة الاسمية للحصة: <span style="color: #1e3a8a;">${escapeHtml(shareValue)} درهم</span></span>
         </div>
 
         <table style="width: 100%; border-collapse: collapse; font-size: 11.5px; margin-bottom: 15px;">
@@ -687,16 +763,16 @@ export default function CooperativeDocuments({ profile, onProfileUpdated }: Coop
         </table>
 
         <p style="font-size: 12.5px; text-align: justify; color: #334155; margin: 10px 0 18px 0;">
-          <strong>إشهاد ومصادقة المسير:</strong> أشهد بصفتي مسير <strong>${fullCoopTitle}</strong> (في طور التأسيس) بصحة ودقة كافة البيانات الواردة في هذه القائمة، وبأن جميع الأعضاء المؤسسين المذكورين أعلاه مستوفون للشروط القانونية للعضوية طبقاً للقانون رقم 112.12، وأن المبلغ الإجمالي المحرر (<strong>${totalPaid} درهم</strong>) يمثل ما لا يقل عن ربع رأس المال المكتتب به (25%) ومعدّ للإيداع بالحساب البنكي المجمد باسم التعاونية داخل الأجل القانوني.
+          <strong>إشهاد ومصادقة المسير:</strong> أشهد بصفتي مسير <strong>${eFullCoopTitle}</strong> (في طور التأسيس) بصحة ودقة كافة البيانات الواردة في هذه القائمة، وبأن جميع الأعضاء المؤسسين المذكورين أعلاه مستوفون للشروط القانونية للعضوية طبقاً للقانون رقم 112.12، وأن المبلغ الإجمالي المحرر (<strong>${totalPaid} درهم</strong>) يمثل ما لا يقل عن ربع رأس المال المكتتب به (25%) ومعدّ للإيداع بالحساب البنكي المجمد باسم التعاونية داخل الأجل القانوني.
         </p>
 
         <div style="margin-top: 20px; display: flex; justify-content: space-between; align-items: flex-start; font-size: 13.5px;">
           <div style="font-weight: bold;">
-            حرر بـ ${cityPlace} في ${assemblyDate}
+            حرر بـ ${eCityPlace} في ${eAssemblyDate}
           </div>
           <div style="text-align: center; min-width: 240px;">
-            <p style="font-weight: bold; margin: 0 0 6px 0;">توقيع مسير التعاونية: ${managerName}</p>
-            <p style="font-size: 12px; color: #475569; margin: 0 0 32px 0;">(CIN: ${managerCin} — مصادق عليه)</p>
+            <p style="font-weight: bold; margin: 0 0 6px 0;">توقيع مسير التعاونية: ${eManagerName}</p>
+            <p style="font-size: 12px; color: #475569; margin: 0 0 32px 0;">(CIN: ${eManagerCin} — مصادق عليه)</p>
           </div>
         </div>
       </div>
@@ -705,11 +781,13 @@ export default function CooperativeDocuments({ profile, onProfileUpdated }: Coop
 
   // Document 4: التزام بوضع مقر رهن الإشارة (أبيض وأسود فقط، نص خالص بدون أي جداول)
   function generateDoc4HTML(): string {
-    const propertyRefClause = propertyRef.trim()
-      ? ` (مرجع العقار / الشهادة: <strong>${propertyRef.trim()}</strong>)`
+    const safePropRef = escapeHtml(propertyRef.trim());
+    const safeCertRef = escapeHtml(nameCertRef.trim());
+    const propertyRefClause = safePropRef
+      ? ` (مرجع العقار / الشهادة: <strong>${safePropRef}</strong>)`
       : '';
-    const nameCertClause = nameCertRef.trim()
-      ? `، شهادة التسمية ODCO رقم: <strong>${nameCertRef.trim()}</strong>`
+    const nameCertClause = safeCertRef
+      ? `، شهادة التسمية ODCO رقم: <strong>${safeCertRef}</strong>`
       : '';
 
     return `
@@ -722,14 +800,14 @@ export default function CooperativeDocuments({ profile, onProfileUpdated }: Coop
         <p style="font-size: 16px; font-weight: bold; color: #000000; margin-bottom: 10px;">أنا الموقع أسفله:</p>
         
         <div style="margin: 0 25px 22px 0; font-size: 15px; line-height: 2.2; color: #000000;">
-          <p style="margin: 5px 0;">• <strong>الاسم الكامل:</strong> ${ownerName}</p>
-          <p style="margin: 5px 0;">• <strong>رقم البطاقة الوطنية للتعريف (CIN):</strong> ${ownerCin}</p>
-          <p style="margin: 5px 0;">• <strong>الساكن بـ:</strong> ${ownerAddress}</p>
-          <p style="margin: 5px 0;">• <strong>الصفة القانونية:</strong> ${ownerCapacity}</p>
+          <p style="margin: 5px 0;">• <strong>الاسم الكامل:</strong> ${escapeHtml(ownerName)}</p>
+          <p style="margin: 5px 0;">• <strong>رقم البطاقة الوطنية للتعريف (CIN):</strong> ${escapeHtml(ownerCin)}</p>
+          <p style="margin: 5px 0;">• <strong>الساكن بـ:</strong> ${escapeHtml(ownerAddress)}</p>
+          <p style="margin: 5px 0;">• <strong>الصفة القانونية:</strong> ${escapeHtml(ownerCapacity)}</p>
         </div>
 
         <p style="font-size: 15px; text-align: justify; margin-bottom: 22px; line-height: 2.15; color: #000000;">
-          أصرح وألتزم على شرفي وتحت كامل مسؤوليتي القانونية، بصفتي <strong>${ownerCapacity}</strong> للعقار / المحل الكائن بـ: <strong>${headquartersAddress}</strong>${propertyRefClause}، بأنني أضع هذا المحل رهن إشارة <strong>${fullCoopTitle}</strong> (في طور التأسيس${nameCertClause})، والممثلة قانوناً من طرف مسيرها السيد <strong>${managerName}</strong> الحامل للبطاقة الوطنية للتعريف رقم <strong>${managerCin}</strong>، وذلك بصفة <strong>مجانية</strong> وابتداءً من تاريخ تأسيسها ولمدة غير محدودة، قصد اتخاذه مقراً اجتماعياً وإدارياً لها ولمراسلاتها، وعقد اجتماعات أجهزتها المسيرة، ومزاولة أنشطتها الفلاحية المنصوص عليها في نظامها الأساسي.
+          أصرح وألتزم على شرفي وتحت كامل مسؤوليتي القانونية، بصفتي <strong>${escapeHtml(ownerCapacity)}</strong> للعقار / المحل الكائن بـ: <strong>${escapeHtml(headquartersAddress)}</strong>${propertyRefClause}، بأنني أضع هذا المحل رهن إشارة <strong>${escapeHtml(fullCoopTitle)}</strong> (في طور التأسيس${nameCertClause})، والممثلة قانوناً من طرف مسيرها السيد <strong>${escapeHtml(managerName)}</strong> الحامل للبطاقة الوطنية للتعريف رقم <strong>${escapeHtml(managerCin)}</strong>، وذلك بصفة <strong>مجانية</strong> وابتداءً من تاريخ تأسيسها ولمدة غير محدودة، قصد اتخاذه مقراً اجتماعياً وإدارياً لها ولمراسلاتها، وعقد اجتماعات أجهزتها المسيرة، ومزاولة أنشطتها الفلاحية المنصوص عليها في نظامها الأساسي.
         </p>
 
         <p style="font-size: 15px; text-align: justify; margin-bottom: 40px; line-height: 2.15; color: #000000;">
@@ -738,7 +816,7 @@ export default function CooperativeDocuments({ profile, onProfileUpdated }: Coop
 
         <div style="margin-top: 45px;">
           <div style="float: right; font-size: 15px; font-weight: bold; color: #000000; padding-top: 10px;">
-            حرر بـ: ${cityPlace} في ${assemblyDate}
+            حرر بـ: ${escapeHtml(cityPlace)} في ${escapeHtml(assemblyDate)}
           </div>
           <div style="float: left; text-align: center; width: 260px; min-height: 120px; box-sizing: border-box;">
             <p style="font-size: 15px; font-weight: bold; margin: 0 0 8px 0; color: #000000;">إمضاء المصرح (مصادق عليه)</p>
@@ -756,7 +834,7 @@ export default function CooperativeDocuments({ profile, onProfileUpdated }: Coop
         <div style="text-align: center; border-bottom: 3px double #1e3a8a; padding-bottom: 20px; margin-bottom: 30px;">
           <p style="font-size: 16px; color: #475569; margin: 0;">المملكة المغربية — القانون رقم 112.12 المتعلق بالتعاونيات</p>
           <h1 style="font-size: 28px; font-weight: 900; color: #1e3a8a; margin: 12px 0;">الملف القانوني الكامل لتأسيس التعاونية</h1>
-          <p style="font-size: 20px; font-weight: bold; color: #0284c7; margin: 0;">تعاونية: ${cleanCoopName}</p>
+          <p style="font-size: 20px; font-weight: bold; color: #0284c7; margin: 0;">تعاونية: ${escapeHtml(cleanCoopName)}</p>
           <p style="font-size: 13px; color: #64748b; margin-top: 8px;">يضم: محضر الجمع العام + النظام الأساسي + لائحة المكتتبين + التزام المقر</p>
         </div>
 
@@ -780,11 +858,12 @@ export default function CooperativeDocuments({ profile, onProfileUpdated }: Coop
 
   // --- Handlers: Word Download (.doc) ---
   function downloadAsWord(filename: string, title: string, htmlBody: string) {
+    const safeBody = sanitizeCooperativeHtml(htmlBody);
     const fullHtml = `
       <html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:w='urn:schemas-microsoft-com:office:word' xmlns='http://www.w3.org/TR/REC-html40'>
       <head>
         <meta charset='utf-8'>
-        <title>${title}</title>
+        <title>${escapeHtml(title)}</title>
         <style>
           body {
             font-family: 'Arial', 'Segoe UI', Tahoma, sans-serif;
@@ -802,7 +881,7 @@ export default function CooperativeDocuments({ profile, onProfileUpdated }: Coop
       </head>
       <body>
         <div class="Section1">
-          ${htmlBody}
+          ${safeBody}
         </div>
       </body>
       </html>
@@ -812,7 +891,7 @@ export default function CooperativeDocuments({ profile, onProfileUpdated }: Coop
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `${filename}.doc`;
+    link.download = `${sanitizeFilename(filename)}.doc`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -823,52 +902,47 @@ export default function CooperativeDocuments({ profile, onProfileUpdated }: Coop
   function printDocument(title: string, htmlBody: string) {
     const printWindow = window.open('', '_blank');
     if (!printWindow) return;
-    printWindow.document.write(`
-      <!DOCTYPE html>
-      <html dir="rtl" lang="ar">
-      <head>
-        <meta charset="utf-8">
-        <title>${title}</title>
-        <style>
-          @page { size: A4; margin: 18mm 15mm; }
-          body {
-            font-family: 'Segoe UI', Tahoma, Arial, sans-serif;
-            direction: rtl;
-            text-align: right;
-            line-height: 1.6;
-            color: #0f172a;
-            background: white;
-            padding: 10px;
-          }
-          table { width: 100%; border-collapse: collapse; margin: 12px 0; }
-          th, td { border: 1px solid #475569; padding: 6px 10px; text-align: right; }
-          @media print {
-            body { padding: 0; }
-            .no-print { display: none !important; }
-          }
-        </style>
-      </head>
-      <body>
-        ${htmlBody}
-        <script>
-          window.onload = function() {
-            setTimeout(function() {
-              window.print();
-            }, 300);
-          }
-        </script>
-      </body>
-      </html>
-    `);
-    printWindow.document.close();
+    const pDoc = printWindow.document;
+    pDoc.documentElement.setAttribute('dir', 'rtl');
+    pDoc.documentElement.setAttribute('lang', 'ar');
+    pDoc.title = title;
+
+    const style = pDoc.createElement('style');
+    style.textContent = `
+      @page { size: A4; margin: 18mm 15mm; }
+      body {
+        font-family: 'Segoe UI', Tahoma, Arial, sans-serif;
+        direction: rtl;
+        text-align: right;
+        line-height: 1.6;
+        color: #0f172a;
+        background: white;
+        padding: 10px;
+      }
+      table { width: 100%; border-collapse: collapse; margin: 12px 0; }
+      th, td { border: 1px solid #475569; padding: 6px 10px; text-align: right; }
+      @media print {
+        body { padding: 0; }
+        .no-print { display: none !important; }
+      }
+    `;
+    pDoc.head.appendChild(style);
+
+    const safeBody = sanitizeCooperativeHtml(htmlBody);
+    const parsed = new DOMParser().parseFromString(safeBody, 'text/html');
+    Array.from(parsed.body.childNodes).forEach((node) => {
+      pDoc.body.appendChild(pDoc.adoptNode(node));
+    });
+
+    printWindow.focus();
+    setTimeout(() => {
+      printWindow.print();
+    }, 300);
   }
 
   // Copy text helper
   function copyTextToClipboard(id: string, text: string) {
-    // Strip HTML tags for clean text copy
-    const div = document.createElement('div');
-    div.innerHTML = text;
-    const plainText = div.innerText || div.textContent || '';
+    const plainText = extractPlainTextFromHtml(text);
     navigator.clipboard.writeText(plainText);
     setCopiedId(id);
     setTimeout(() => setCopiedId(null), 2500);
@@ -1451,54 +1525,162 @@ export default function CooperativeDocuments({ profile, onProfileUpdated }: Coop
         </div>
       </Card>
 
-      {/* Moroccan Legal Administrative Roadmap */}
-      <Card className="p-5 border-emerald-200 bg-gradient-to-br from-emerald-50/50 to-white">
-        <h3 className="font-bold text-emerald-900 text-base mb-3 flex items-center gap-2">
-          <ShieldCheck className="w-5 h-5 text-emerald-600" />
-          خطوات إيداع الملف القانوني لتأسيس التعاونية (خارطة الطريق الرسمية)
-        </h3>
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-4 text-xs">
-          <div className="p-3 bg-white rounded-xl border border-emerald-100 shadow-sm">
-            <span className="w-6 h-6 rounded-full bg-emerald-100 text-emerald-800 flex items-center justify-center font-black mb-2">
-              1
-            </span>
-            <p className="font-bold text-slate-800 mb-1">المصادقة على التوقيعات</p>
-            <p className="text-slate-500 leading-relaxed">
-              طباعة 5 نسخ من كل ملف وتوجه المؤسسين الـ {founders.length} لتصحيح الإمضاءات لدى المقاطعة أو الجماعة.
-            </p>
-          </div>
+      {/* Interactive Moroccan Law 112.12 Cooperative Creation Steps */}
+      {(() => {
+        const creationSteps: CoopCreationStepDef[] = [
+          {
+            id: 'name_approval',
+            order: 1,
+            title: 'طلب شهادة المصادقة على التسمية (ODCO)',
+            description: nameCertRef.trim()
+              ? `حجز اسم التعاونية لدى مكتب تنمية التعاون — المرجع المسجل: ${nameCertRef.trim()}.`
+              : 'تقديم طلب التسمية لدى مكتب تنمية التعاون (أو عبر المنصة الإلكترونية) واستلام شهادة المصادقة.',
+            legalRef: 'المادة 4 — القانون 112.12',
+          },
+          {
+            id: 'docs_preparation',
+            order: 2,
+            title: 'إعداد ومراجعة الوثائق القانونية الـ 4',
+            description:
+              missingPlaceholderWarnings.length === 0
+                ? `تم التحقق من جاهزية بيانات المؤسسين الـ ${founders.length} ورأس المال (${totalCapital} د.م) والتزام المقر.`
+                : `يرجى إكمال الحقول المتبقية أعلاه قبل الطباعة (${missingPlaceholderWarnings.length} ملاحظات قانونية).`,
+            legalRef: 'المواد 1، 7، 26، 47',
+          },
+          {
+            id: 'signatures_legalization',
+            order: 3,
+            title: 'طباعة الوثائق والمصادقة على التوقيعات',
+            description: `طباعة الوثائق الأربع (نسخة أصلية أو حسب عدد النسخ المطلوب من المصلحة) ومصادقة توقيعات المؤسسين الـ ${founders.length} وصاحب المقر بالمقاطعة أو الجماعة.`,
+            legalRef: 'إجراء إداري إلزامي',
+          },
+          {
+            id: 'bank_deposit',
+            order: 4,
+            title: 'فتح الحساب البنكي المجمد وإيداع رأس المال',
+            description: `إيداع رأس المال المحرر (${totalPaidCapital} درهم من أصل ${totalCapital} درهم) في حساب مجمد باسم التعاونية في طور التأسيس داخل أجل 5 أيام والحصول على شهادة التجميد.`,
+            legalRef: 'المادة 8 — أجل 5 أيام',
+          },
+          {
+            id: 'local_authority',
+            order: 5,
+            title: 'إيداع ملف التأسيس لدى السلطة المحلية',
+            description: 'تقديم الملف الكامل لدى الباشوية أو القيادة المختصة مقابل وصل إيداع رسمي.',
+            legalRef: 'المادة 7 — القانون 112.12',
+          },
+          {
+            id: 'court_registry',
+            order: 6,
+            title: 'التقييد بالسجل المحلي للتعاونيات بالمحكمة الابتدائية',
+            description: 'تسجيل التعاونية لدى كتابة الضبط بالمحكمة الابتدائية لاكتساب الشخصية المعنوية واستلام رقم السجل، مع إشعار ODCO.',
+            legalRef: 'المادة 9 — القانون 112.12',
+          },
+          {
+            id: 'tax_bank_activation',
+            order: 7,
+            title: 'التعريف الضريبي (IF / ICE) ورفع التجميد البنكي',
+            description: 'التسجيل في الضريبة المهنية والحصول على التعريف الموحد للمقاولة (ICE) ثم تقديم الشهادات للبنك لتشغيل الحساب.',
+            legalRef: 'بدء النشاط الفعلي',
+          },
+        ];
+        const doneCount = creationSteps.filter(s => Boolean(creationStepsStatus[s.id])).length;
+        const progressPct = Math.round((doneCount / creationSteps.length) * 100);
 
-          <div className="p-3 bg-white rounded-xl border border-emerald-100 shadow-sm">
-            <span className="w-6 h-6 rounded-full bg-emerald-100 text-emerald-800 flex items-center justify-center font-black mb-2">
-              2
-            </span>
-            <p className="font-bold text-slate-800 mb-1">فتح حساب بنكي مجمد</p>
-            <p className="text-slate-500 leading-relaxed">
-              إيداع رأس المال المحرر ({totalPaidCapital} درهم من أصل {totalCapital} درهم) في حساب بنكي مجمد باسم التعاونية والحصول على شهادة بنكية بالتجميد.
-            </p>
-          </div>
+        return (
+          <Card className="p-5 border-emerald-200 bg-gradient-to-br from-emerald-50/50 to-white">
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+              <div>
+                <h3 className="font-bold text-emerald-900 text-base flex items-center gap-2">
+                  <ShieldCheck className="w-5 h-5 text-emerald-600" />
+                  خطوات إنشاء وتأسيس التعاونية (متابعة الإنجاز)
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  اضغط على حالة كل خطوة للتبديل بين <strong className="text-emerald-700">تم</strong> و<strong className="text-amber-700">غير تم</strong> (يُحفظ تلقائياً في قاعدة البيانات).
+                </p>
+              </div>
+              <div className="flex items-center gap-2.5">
+                <Badge color={doneCount === creationSteps.length ? 'green' : doneCount > 0 ? 'blue' : 'amber'}>
+                  تم إنجاز {doneCount} من {creationSteps.length} ({progressPct}%)
+                </Badge>
+                <span className="text-xs font-bold text-slate-600 bg-slate-100 px-2.5 py-1 rounded-full">
+                  غير تم: {creationSteps.length - doneCount}
+                </span>
+              </div>
+            </div>
 
-          <div className="p-3 bg-white rounded-xl border border-emerald-100 shadow-sm">
-            <span className="w-6 h-6 rounded-full bg-emerald-100 text-emerald-800 flex items-center justify-center font-black mb-2">
-              3
-            </span>
-            <p className="font-bold text-slate-800 mb-1">الإيداع لدى السلطة المحلية</p>
-            <p className="text-slate-500 leading-relaxed">
-              إيداع الملف المكتمل لدى الباشوية أو القيادة المختصة واستلام وصل الإيداع القانوني.
-            </p>
-          </div>
+            <div className="w-full h-2.5 bg-slate-200 rounded-full overflow-hidden mb-5">
+              <div
+                className="h-full bg-emerald-600 transition-all duration-300"
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
 
-          <div className="p-3 bg-white rounded-xl border border-emerald-100 shadow-sm">
-            <span className="w-6 h-6 rounded-full bg-emerald-100 text-emerald-800 flex items-center justify-center font-black mb-2">
-              4
-            </span>
-            <p className="font-bold text-slate-800 mb-1">التسجيل بالمحكمة الابتدائية</p>
-            <p className="text-slate-500 leading-relaxed">
-              قيد التعاونية في السجل المحلي للتعاونيات لدى كتابة الضبط بالمحكمة الابتدائية للحصول على الشخصية المعنوية.
-            </p>
-          </div>
-        </div>
-      </Card>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 text-xs">
+              {creationSteps.map(step => {
+                const isDone = Boolean(creationStepsStatus[step.id]);
+                return (
+                  <div
+                    key={step.id}
+                    className={`p-3.5 rounded-xl border transition shadow-sm flex flex-col justify-between gap-3 ${
+                      isDone
+                        ? 'bg-emerald-50/70 border-emerald-300'
+                        : 'bg-white border-slate-200 hover:border-amber-300'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-2">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`w-6 h-6 rounded-full flex items-center justify-center font-black text-xs shrink-0 ${
+                              isDone
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            {isDone ? '✓' : step.order}
+                          </span>
+                          <span className="text-[11px] font-semibold text-slate-500">
+                            {step.legalRef}
+                          </span>
+                        </div>
+                        <Badge color={isDone ? 'green' : 'amber'}>
+                          {isDone ? 'تم' : 'غير تم'}
+                        </Badge>
+                      </div>
+                      <p className={`font-bold text-sm mb-1 ${isDone ? 'text-emerald-950 line-through decoration-emerald-500/60' : 'text-slate-800'}`}>
+                        {step.title}
+                      </p>
+                      <p className="text-slate-600 leading-relaxed">{step.description}</p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => toggleCreationStep(step.id)}
+                      className={`w-full py-2 px-3 rounded-lg font-bold text-xs flex items-center justify-center gap-1.5 transition ${
+                        isDone
+                          ? 'bg-white text-amber-700 border border-amber-300 hover:bg-amber-50'
+                          : 'bg-emerald-600 text-white hover:bg-emerald-700 shadow-sm'
+                      }`}
+                    >
+                      {isDone ? (
+                        <>
+                          <Clock className="w-3.5 h-3.5" />
+                          <span>تغيير إلى: غير تم</span>
+                        </>
+                      ) : (
+                        <>
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>تحديد كـ: تم ✓</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </Card>
+        );
+      })()}
 
       {/* Preview Modal */}
       {previewDoc && (
@@ -1533,7 +1715,7 @@ export default function CooperativeDocuments({ profile, onProfileUpdated }: Coop
             </div>
             <div
               className="p-4 bg-white border rounded-xl overflow-y-auto max-h-[70vh] shadow-inner text-sm"
-              dangerouslySetInnerHTML={{ __html: previewDoc.html }}
+              dangerouslySetInnerHTML={{ __html: sanitizeCooperativeHtml(previewDoc.html) }}
             />
           </div>
         </Modal>

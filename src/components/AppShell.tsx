@@ -28,6 +28,7 @@ import {
   RefreshCw,
   HandCoins,
   Terminal,
+  LogOut,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -53,7 +54,15 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const [alerts, setAlerts] = useState<SmartAlert[]>([]);
   const [dismissedIds, setDismissedIds] = useState<string[]>([]);
   const [loadingAlerts, setLoadingAlerts] = useState(false);
+  const [currentUser, setCurrentUser] = useState<{ displayName: string; username: string; role: string } | null>(null);
   const alertMenuRef = useRef<HTMLDivElement>(null);
+
+  async function handleLogout() {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } catch {}
+    window.location.href = '/login';
+  }
 
   async function refreshAlerts() {
     setLoadingAlerts(true);
@@ -70,6 +79,12 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     // التأكد من ملء البيانات الأولية تلقائياً مرة واحدة عند فتح التطبيق
     seedDatabase(false);
+    fetch('/api/auth/status', { cache: 'no-store' })
+      .then(r => r.json())
+      .then((d: { authenticated?: boolean; user?: { displayName: string; username: string; role: string } | null }) => {
+        if (d?.authenticated && d.user) setCurrentUser(d.user);
+      })
+      .catch(() => {});
 
     // التقاط الأخطاء غير المتوقعة في المتصفح وتسجيلها في Logs تلقائياً
     function onWindowError(event: ErrorEvent) {
@@ -181,8 +196,24 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             );
           })}
         </nav>
-        <div className="p-4 border-t border-slate-700 text-xs text-slate-500" suppressHydrationWarning>
-          الإصدار 1.0.0
+        <div className="p-4 border-t border-slate-700 space-y-2.5" suppressHydrationWarning>
+          {currentUser && (
+            <div className="flex items-center justify-between text-xs text-slate-300 bg-slate-700/60 px-3 py-2 rounded-lg">
+              <div className="truncate">
+                <p className="font-bold text-white truncate">{currentUser.displayName}</p>
+                <p className="text-[11px] text-slate-400 truncate">@{currentUser.username}</p>
+              </div>
+              <button
+                type="button"
+                onClick={handleLogout}
+                title="تسجيل الخروج"
+                className="p-1.5 text-slate-300 hover:text-red-300 hover:bg-slate-600/70 rounded-lg transition shrink-0"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+          <div className="text-xs text-slate-500">الإصدار 1.0.0</div>
         </div>
       </aside>
 
@@ -225,6 +256,16 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                 );
               })}
             </nav>
+            <div className="p-4 border-t border-slate-700" suppressHydrationWarning>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-red-600/20 hover:bg-red-600/30 text-red-200 rounded-xl text-sm font-medium transition"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>تسجيل الخروج</span>
+              </button>
+            </div>
           </aside>
         </div>
       )}
@@ -245,6 +286,15 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             </h2>
           </div>
           <div className="relative flex items-center gap-2" ref={alertMenuRef} suppressHydrationWarning>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:text-red-600 hover:bg-red-50 border border-slate-200 transition"
+              title="تسجيل الخروج"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>خروج</span>
+            </button>
             <button
               type="button"
               onClick={() => setAlertsOpen(o => !o)}

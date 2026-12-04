@@ -5,7 +5,7 @@ import AppShell from '@/components/AppShell';
 import { Card, LoadingSpinner, ConfirmDialog } from '@/components/ui';
 import { db, getSettings, updateSettings, DEFAULT_SETTINGS } from '@/lib/db';
 import type { Settings } from '@/lib/types';
-import { Settings as SettingsIcon, Download, Upload, RotateCcw, Check, RefreshCw } from 'lucide-react';
+import { Settings as SettingsIcon, Download, Upload, RotateCcw, Check, RefreshCw, Shield } from 'lucide-react';
 import { seedDatabase } from '@/lib/seed';
 
 export default function SettingsPage() {
@@ -15,6 +15,48 @@ export default function SettingsPage() {
   const [showReset, setShowReset] = useState(false);
   const [showLoadRealConfirm, setShowLoadRealConfirm] = useState(false);
   const [importStatus, setImportStatus] = useState('');
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [passwordStatus, setPasswordStatus] = useState('');
+  const [updatingPassword, setUpdatingPassword] = useState(false);
+
+  async function handleChangePassword() {
+    setPasswordStatus('');
+    if (!currentPassword || !newPassword) {
+      setPasswordStatus('❌ يرجى إدخال كلمة المرور الحالية والجديدة.');
+      return;
+    }
+    if (newPassword.length < 8) {
+      setPasswordStatus('❌ كلمة المرور الجديدة يجب أن تكون 8 أحرف على الأقل.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setPasswordStatus('❌ كلمتا المرور الجديدتان غير متطابقتين.');
+      return;
+    }
+    setUpdatingPassword(true);
+    try {
+      const res = await fetch('/api/auth/change-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setPasswordStatus(`❌ ${data.error || 'تعذر تغيير كلمة المرور'}`);
+        return;
+      }
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setPasswordStatus('✅ تم تغيير كلمة المرور وتجديد جلسة الأمان بنجاح.');
+    } catch {
+      setPasswordStatus('❌ تعذر الاتصال بالخادم.');
+    } finally {
+      setUpdatingPassword(false);
+    }
+  }
 
   useEffect(() => {
     getSettings().then(s => { setSettings(s); setLoading(false); });
@@ -243,6 +285,60 @@ export default function SettingsPage() {
           </div>
           {importStatus && (
             <p className="mt-3 text-sm font-medium">{importStatus}</p>
+          )}
+        </Card>
+
+        {/* أمان الحساب وتغيير كلمة المرور */}
+        <Card className="p-5">
+          <h3 className="font-bold text-slate-800 mb-4 flex items-center gap-2">
+            <Shield className="w-5 h-5 text-blue-600" />
+            أمان الحساب وكلمة المرور
+          </h3>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
+            <div>
+              <label className={labelClass}>كلمة المرور الحالية</label>
+              <input
+                type="password"
+                dir="ltr"
+                value={currentPassword}
+                onChange={e => setCurrentPassword(e.target.value)}
+                className={inputClass}
+                placeholder="••••••••"
+              />
+            </div>
+            <div>
+              <label className={labelClass}>كلمة المرور الجديدة</label>
+              <input
+                type="password"
+                dir="ltr"
+                value={newPassword}
+                onChange={e => setNewPassword(e.target.value)}
+                className={inputClass}
+                placeholder="8 أحرف على الأقل"
+              />
+            </div>
+            <div>
+              <label className={labelClass}>تأكيد كلمة المرور الجديدة</label>
+              <input
+                type="password"
+                dir="ltr"
+                value={confirmNewPassword}
+                onChange={e => setConfirmNewPassword(e.target.value)}
+                className={inputClass}
+                placeholder="••••••••"
+              />
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={updatingPassword}
+            onClick={handleChangePassword}
+            className="px-5 py-2.5 bg-slate-800 text-white rounded-xl font-medium hover:bg-slate-900 disabled:bg-slate-400 transition text-sm"
+          >
+            {updatingPassword ? 'جاري التحديث...' : 'تحديث كلمة المرور 🔒'}
+          </button>
+          {passwordStatus && (
+            <p className="mt-3 text-sm font-medium">{passwordStatus}</p>
           )}
         </Card>
       </div>
