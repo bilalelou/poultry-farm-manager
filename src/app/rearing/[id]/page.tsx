@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, use } from 'react';
+import { useState, useEffect, useCallback, use } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import AppShell from '@/components/AppShell';
@@ -34,23 +34,54 @@ export default function RearingDetailPage({ params }: { params: Promise<{ id: st
     malesSold: 0, malesSaleValue: 0,
   });
 
-  useEffect(() => { loadData(); }, [id]);
-
-  async function loadData() {
+  const fetchSnapshot = useCallback(async () => {
     const [s, b, allVax] = await Promise.all([
       getSettings(),
       db.rearingBatches.get(id),
       db.vaccinationRecords.toArray(),
     ]);
-    setSettings(s);
-    if (b) {
-      setBatch(b);
-      const l = await db.rearingWeeklyLogs.where('rearingBatchId').equals(b.id!).sortBy('weekNumber');
-      setLogs(l);
-      setVaccinations(allVax.filter(v => v.rearingBatchId === b.id));
-    }
-    setLoading(false);
-  }
+    const l = b
+      ? await db.rearingWeeklyLogs.where('rearingBatchId').equals(b.id!).sortBy('weekNumber')
+      : [];
+    return { s, b, l, allVax };
+  }, [id]);
+
+  const applySnapshot = useCallback(
+    ({
+      s,
+      b,
+      l,
+      allVax,
+    }: {
+      s: Settings;
+      b?: RearingBatch;
+      l: RearingWeeklyLog[];
+      allVax: VaccinationRecord[];
+    }) => {
+      setSettings(s);
+      if (b) {
+        setBatch(b);
+        setLogs(l);
+        setVaccinations(allVax.filter(v => v.rearingBatchId === b.id));
+      }
+      setLoading(false);
+    },
+    []
+  );
+
+  const loadData = useCallback(async () => {
+    applySnapshot(await fetchSnapshot());
+  }, [applySnapshot, fetchSnapshot]);
+
+  useEffect(() => {
+    let active = true;
+    fetchSnapshot().then((snap) => {
+      if (active) applySnapshot(snap);
+    });
+    return () => {
+      active = false;
+    };
+  }, [fetchSnapshot, applySnapshot]);
 
   async function confirmDeleteVax() {
     if (deleteVaxId !== null) {
@@ -67,7 +98,6 @@ export default function RearingDetailPage({ params }: { params: Promise<{ id: st
   async function saveWeeklyLog() {
     if (!batch?.id) return;
     const remaining = lastRemaining - logForm.weeklyMortality - logForm.malesSold;
-    const totalMortality = (batch.initialChickCount - remaining + logForm.malesSold);
     const totalMalesSold = logs.reduce((s, l) => s + l.malesSold, 0) + logForm.malesSold;
     const cumMortRate = ((batch.initialChickCount - remaining - totalMalesSold) / batch.initialChickCount) * 100;
     const totalWeeklyCost = logForm.feedCost + logForm.heatingCost + logForm.lightingCost + logForm.beddingCost + logForm.vaccinationCost + logForm.medicineCost + logForm.otherCosts;

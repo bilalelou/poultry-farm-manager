@@ -5,11 +5,11 @@ import AppShell from '@/components/AppShell';
 import { Card, Badge, Modal, LoadingSpinner, ConfirmDialog } from '@/components/ui';
 import { db, getSettings } from '@/lib/db';
 import type { PayableDebt, PayablePayment, PayableCategory, PaymentStatus, Settings } from '@/lib/types';
-import { PAYABLE_CATEGORY_LABELS, PAYMENT_STATUS_LABELS, COOP_PAYMENT_LABELS } from '@/lib/types';
-import { formatCurrency, formatDate, todayISO, cn } from '@/lib/utils';
+import { PAYABLE_CATEGORY_LABELS, COOP_PAYMENT_LABELS } from '@/lib/types';
+import { formatCurrency, formatDate, todayISO } from '@/lib/utils';
 import {
   HandCoins, Plus, Edit2, Trash2, Phone, Calendar,
-  CheckCircle2, AlertCircle, Search, Wallet
+  CheckCircle2, Search, Wallet
 } from 'lucide-react';
 
 export default function DebtsPage() {

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, use } from 'react';
+import { useState, useEffect, useCallback, use } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import AppShell from '@/components/AppShell';
@@ -8,7 +8,7 @@ import { Card, Badge, Modal, LoadingSpinner, ConfirmDialog } from '@/components/
 import { db, getSettings } from '@/lib/db';
 import type { IncubatorBatch, Settings, BatchStatus } from '@/lib/types';
 import { BATCH_STATUS_LABELS, INCUBATOR_STANDARDS } from '@/lib/types';
-import { formatCurrency, formatDate, formatPercent, getIncubatorDay, getIncubatorPhase, addDays, generateBatchCode, todayISO, cn } from '@/lib/utils';
+import { formatCurrency, formatDate, formatPercent, getIncubatorDay, addDays, generateBatchCode, todayISO, cn } from '@/lib/utils';
 import { ArrowRight, Thermometer, Droplets, RotateCcw, Eye, AlertTriangle, CheckCircle2, Truck, Edit2, Trash2 } from 'lucide-react';
 
 export default function IncubatorDetailPage({ params }: { params: Promise<{ id: string }> }) {
@@ -43,12 +43,13 @@ export default function IncubatorDetailPage({ params }: { params: Promise<{ id: 
     notes: '',
   });
 
-  useEffect(() => { loadData(); }, [id]);
+  const fetchSnapshot = useCallback(async () => {
+    const [s, b] = await Promise.all([getSettings(), db.incubatorBatches.get(id)]);
+    return { s, b };
+  }, [id]);
 
-  async function loadData() {
-    const s = await getSettings();
+  const applySnapshot = useCallback(({ s, b }: { s: Settings; b?: IncubatorBatch }) => {
     setSettings(s);
-    const b = await db.incubatorBatches.get(id);
     if (b) {
       setBatch(b);
       setCandlingForm({ fertilizedCount: b.fertilizedCount || 0 });
@@ -69,7 +70,21 @@ export default function IncubatorDetailPage({ params }: { params: Promise<{ id: 
       });
     }
     setLoading(false);
-  }
+  }, []);
+
+  const loadData = useCallback(async () => {
+    applySnapshot(await fetchSnapshot());
+  }, [applySnapshot, fetchSnapshot]);
+
+  useEffect(() => {
+    let active = true;
+    fetchSnapshot().then((snap) => {
+      if (active) applySnapshot(snap);
+    });
+    return () => {
+      active = false;
+    };
+  }, [fetchSnapshot, applySnapshot]);
 
   async function saveCandling() {
     if (!batch?.id) return;

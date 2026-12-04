@@ -470,6 +470,7 @@ export interface FounderMemberItem {
 export interface CoopFoundingDocsConfig {
   coopName?: string;
   nameCertRef?: string;
+  nameCertIssueDate?: string;
   sessionSecretary?: string;
   managerName?: string;
   managerCin?: string;

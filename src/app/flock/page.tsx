@@ -154,21 +154,6 @@ export default function FlockPage() {
     }));
   }
 
-  function handleHeadCountChange(total: number) {
-    const t = Math.max(0, isNaN(total) ? 0 : total);
-    setForm(prev => {
-      if (prev.category === 'roosters') {
-        return { ...prev, headCount: t, malesCount: t, femalesCount: 0 };
-      }
-      if (prev.category === 'layers') {
-        return { ...prev, headCount: t, femalesCount: Math.max(0, t - prev.malesCount) };
-      }
-      const m = Math.min(prev.malesCount, t);
-      const f = Math.max(0, t - m);
-      return { ...prev, headCount: t, malesCount: m, femalesCount: f };
-    });
-  }
-
   async function saveFlockGroup() {
     if (!form.name.trim()) return;
 

@@ -47,9 +47,10 @@ async function fetchApi<T>(resource: string, options?: RequestInit): Promise<T> 
     },
   });
   if (res.status === 401) {
+    void clearLocalOfflineCache();
     if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
       const next = encodeURIComponent(window.location.pathname + window.location.search);
-      window.location.href = `/login?next=${next}`;
+      window.location.replace(`/login?next=${next}`);
     }
     throw new UnauthorizedError('غير مصرح — يرجى تسجيل الدخول أولاً');
   }
@@ -418,4 +419,26 @@ export async function updateSettings(updates: Partial<Settings>): Promise<void> 
   if (settings.id) {
     await db.settings.update(settings.id, updates);
   }
+}
+
+export async function clearLocalOfflineCache(): Promise<void> {
+  if (typeof window === 'undefined') return;
+  try {
+    await Promise.all([
+      localDexieDb.settings.clear(),
+      localDexieDb.incubatorBatches.clear(),
+      localDexieDb.rearingBatches.clear(),
+      localDexieDb.rearingWeeklyLogs.clear(),
+      localDexieDb.dailyProduction.clear(),
+      localDexieDb.sales.clear(),
+      localDexieDb.expenses.clear(),
+      localDexieDb.expansionPlans.clear(),
+      localDexieDb.expansionPlanMonths.clear(),
+      localDexieDb.alerts.clear(),
+    ]);
+  } catch {}
+  try {
+    localStorage.removeItem('dismissed_farm_alerts');
+    localStorage.removeItem('farm_local_system_logs');
+  } catch {}
 }

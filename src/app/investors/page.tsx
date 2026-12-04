@@ -9,7 +9,6 @@ import { VALUATION_CATEGORY_LABELS } from '@/lib/types';
 import { formatCurrency, formatPercent, todayISO, cn } from '@/lib/utils';
 import {
   Briefcase,
-  TrendingUp,
   DollarSign,
   Plus,
   Edit2,

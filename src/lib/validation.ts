@@ -320,6 +320,7 @@ const founderItemSchema = z.object({
 const foundingDocsConfigSchema = z.object({
   coopName: str(200).optional(),
   nameCertRef: str(200).optional(),
+  nameCertIssueDate: str(40).optional(),
   sessionSecretary: str(200).optional(),
   managerName: str(200).optional(),
   managerCin: str(60).optional(),

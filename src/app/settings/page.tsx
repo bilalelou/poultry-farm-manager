@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import { useRouter } from 'next/navigation';
 import AppShell from '@/components/AppShell';
 import { Card, LoadingSpinner, ConfirmDialog } from '@/components/ui';
 import { db, getSettings, updateSettings, DEFAULT_SETTINGS } from '@/lib/db';
@@ -9,6 +10,7 @@ import { Settings as SettingsIcon, Download, Upload, RotateCcw, Check, RefreshCw
 import { seedDatabase } from '@/lib/seed';
 
 export default function SettingsPage() {
+  const router = useRouter();
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [loading, setLoading] = useState(true);
   const [saved, setSaved] = useState(false);
@@ -63,7 +65,8 @@ export default function SettingsPage() {
   }, []);
 
   async function save() {
-    const { id, ...rest } = settings;
+    const { id: _ignoredId, ...rest } = settings;
+    void _ignoredId;
     await updateSettings(rest);
     setSaved(true);
     setTimeout(() => setSaved(false), 3000);
@@ -84,7 +87,7 @@ export default function SettingsPage() {
     setImportStatus('✅ تم تصفير البيانات وتحميل بيانات مشروعك الحقيقية بنجاح!');
     setTimeout(() => {
       setImportStatus('');
-      window.location.href = '/dashboard';
+      router.push('/dashboard');
     }, 1500);
   }
 

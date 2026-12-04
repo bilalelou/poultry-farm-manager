@@ -9,7 +9,7 @@ import { transferRearingBatchToProduction, checkAndRunAutoTransfers } from '@/li
 import type { RearingBatch, RearingStatus } from '@/lib/types';
 import { REARING_STATUS_LABELS } from '@/lib/types';
 import { formatDate, getDynamicAgeWeeks, getDaysUntilWeek, getFeedPhase, getFeedPhaseName, generateBatchCode, todayISO, cn } from '@/lib/utils';
-import { TrendingUp, Bird, Plus, Edit2, Trash2, Truck, Clock, CheckCircle2 } from 'lucide-react';
+import { Bird, Plus, Edit2, Trash2, Truck, Clock, CheckCircle2 } from 'lucide-react';
 
 const statusColors = { rearing: 'amber' as const, completed: 'green' as const, transferred: 'blue' as const };
 

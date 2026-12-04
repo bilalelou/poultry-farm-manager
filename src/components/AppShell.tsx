@@ -1,9 +1,10 @@
 'use client';
 
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { useState, useEffect, useRef } from 'react';
 import { seedDatabase } from '@/lib/seed';
+import { clearLocalOfflineCache } from '@/lib/db';
 import { computeFarmAlerts, type SmartAlert } from '@/lib/alerts-engine';
 import { logSystemEvent } from '@/lib/logger';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
@@ -49,6 +50,7 @@ const NAV_ITEMS = [
 
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const router = useRouter();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [alerts, setAlerts] = useState<SmartAlert[]>([]);
@@ -61,7 +63,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     try {
       await fetch('/api/auth/logout', { method: 'POST' });
     } catch {}
-    window.location.href = '/login';
+    await clearLocalOfflineCache();
+    router.replace('/login');
+    router.refresh();
   }
 
   async function refreshAlerts() {
