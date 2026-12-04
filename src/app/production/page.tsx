@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useSyncExternalStore } from 'react';
 import AppShell from '@/components/AppShell';
 import { Card, Badge, Modal, LoadingSpinner, ConfirmDialog } from '@/components/ui';
 import { db, getSettings, updateSettings } from '@/lib/db';
@@ -12,10 +12,44 @@ import {
   computeProductionMetrics,
   mergeDailyProductionRecords,
   computeEggInventorySummary,
+  computeProductionEggSaleStatuses,
   previewEggSaleDeduction,
+  classifyTemperatureBand,
+  computeTemperatureProductionAnalysis,
+  parseOptionalTemperature,
+  OPTIMAL_TEMP_MIN_C,
+  OPTIMAL_TEMP_MAX_C,
+  type TemperatureChartPoint,
 } from '@/lib/flock-sync';
 import { formatCurrency, formatPercent, formatNumber, formatDate, todayISO, getMonthKey, cn } from '@/lib/utils';
-import { Egg, ShoppingCart, Plus, Edit2, Trash2, CheckCircle2, PackageCheck, Users, HandCoins, Phone, MapPin, AlertCircle } from 'lucide-react';
+import { Egg, ShoppingCart, Plus, Edit2, Trash2, CheckCircle2, PackageCheck, Users, HandCoins, Phone, MapPin, AlertCircle, Thermometer } from 'lucide-react';
+import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ReferenceLine } from 'recharts';
+
+interface TempChartTooltipProps {
+  active?: boolean;
+  payload?: readonly { payload?: TemperatureChartPoint }[];
+}
+
+function TempChartTooltip({ active, payload }: TempChartTooltipProps) {
+  const point = payload?.[0]?.payload;
+  if (!active || !point) return null;
+  return (
+    <div className="bg-white/95 border border-slate-200 rounded-xl shadow-lg p-3 text-xs space-y-1 text-right" dir="rtl">
+      <p className="font-bold text-slate-800 border-b border-slate-100 pb-1">{formatDate(point.date)}</p>
+      <p className="text-blue-700 font-semibold">نسبة الإنتاج: {point.productionRate}%</p>
+      <p className="text-red-600 font-semibold">
+        الحرارة القصوى: {point.maxTemp !== null ? `${point.maxTemp}°C` : '—'}
+      </p>
+      <p className="text-sky-600 font-semibold">
+        الحرارة الدنيا: {point.minTemp !== null ? `${point.minTemp}°C` : '—'}
+      </p>
+      <p className="text-amber-600">نسبة الكسور: {point.brokenRate}%</p>
+      {point.dailyMortality > 0 && (
+        <p className="text-red-700 font-medium">النفوق: {point.dailyMortality} طير</p>
+      )}
+    </div>
+  );
+}
 
 function getSalePaidAmount(sale: Sale): number {
   if (sale.paymentStatus === 'unpaid') return sale.paidAmount ?? 0;
@@ -28,6 +62,11 @@ function getSaleRemainingDebt(sale: Sale): number {
 }
 
 export default function ProductionPage() {
+  const mounted = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false
+  );
   const [tab, setTab] = useState<'production' | 'sales' | 'debts'>('production');
   const [settings, setSettings] = useState<Settings | null>(null);
   const [loading, setLoading] = useState(true);
@@ -39,6 +78,7 @@ export default function ProductionPage() {
   const [prodForm, setProdForm] = useState({
     date: todayISO(), activeHenCount: 0, dailyMortality: 0,
     totalEggsCollected: 0, brokenEggs: 0, incubatorEggs: 0, personalUse: 0,
+    minTemp: '', maxTemp: '',
   });
   const [editingProdId, setEditingProdId] = useState<number | null>(null);
   const [showProdEditModal, setShowProdEditModal] = useState(false);
@@ -134,6 +174,8 @@ export default function ProductionPage() {
       brokenEggs: 0,
       incubatorEggs: 0,
       personalUse: 0,
+      minTemp: '',
+      maxTemp: '',
     }));
   }
 
@@ -146,6 +188,13 @@ export default function ProductionPage() {
 
   async function saveProduction() {
     setProdDateError(null);
+    const parsedMinTemp = parseOptionalTemperature(prodForm.minTemp);
+    const parsedMaxTemp = parseOptionalTemperature(prodForm.maxTemp);
+    if (parsedMinTemp !== null && parsedMaxTemp !== null && parsedMinTemp > parsedMaxTemp) {
+      setProdDateError('درجة الحرارة الدنيا لا يمكن أن تتجاوز درجة الحرارة القصوى.');
+      return;
+    }
+
     const { netSaleableEggs, productionRate } = computeProductionMetrics(
       prodForm.activeHenCount,
       prodForm.totalEggsCollected,
@@ -153,6 +202,18 @@ export default function ProductionPage() {
       prodForm.incubatorEggs,
       prodForm.personalUse
     );
+
+    const productionPayload = {
+      date: prodForm.date,
+      activeHenCount: prodForm.activeHenCount,
+      dailyMortality: prodForm.dailyMortality,
+      totalEggsCollected: prodForm.totalEggsCollected,
+      brokenEggs: prodForm.brokenEggs,
+      incubatorEggs: prodForm.incubatorEggs,
+      personalUse: prodForm.personalUse,
+      minTemp: parsedMinTemp,
+      maxTemp: parsedMaxTemp,
+    };
 
     if (editingProdId) {
       const dateCollision = productions.find(p => p.date === prodForm.date && p.id !== editingProdId);
@@ -163,7 +224,7 @@ export default function ProductionPage() {
 
       const oldProd = productions.find(p => p.id === editingProdId);
       await db.dailyProduction.update(editingProdId, {
-        ...prodForm,
+        ...productionPayload,
         netSaleableEggs,
         productionRate,
       });
@@ -192,7 +253,7 @@ export default function ProductionPage() {
     }
 
     await db.dailyProduction.add({
-      ...prodForm,
+      ...productionPayload,
       netSaleableEggs,
       productionRate,
     });
@@ -205,7 +266,16 @@ export default function ProductionPage() {
 
   async function mergeDuplicateProduction() {
     if (!duplicateProdConflict?.id) return;
-    const merged = mergeDailyProductionRecords(duplicateProdConflict, prodForm);
+    const merged = mergeDailyProductionRecords(duplicateProdConflict, {
+      activeHenCount: prodForm.activeHenCount,
+      dailyMortality: prodForm.dailyMortality,
+      totalEggsCollected: prodForm.totalEggsCollected,
+      brokenEggs: prodForm.brokenEggs,
+      incubatorEggs: prodForm.incubatorEggs,
+      personalUse: prodForm.personalUse,
+      minTemp: parseOptionalTemperature(prodForm.minTemp),
+      maxTemp: parseOptionalTemperature(prodForm.maxTemp),
+    });
     await db.dailyProduction.update(duplicateProdConflict.id, merged);
 
     if (prodForm.dailyMortality > 0) {
@@ -239,6 +309,8 @@ export default function ProductionPage() {
       brokenEggs: prod.brokenEggs,
       incubatorEggs: prod.incubatorEggs,
       personalUse: prod.personalUse,
+      minTemp: prod.minTemp != null ? String(prod.minTemp) : '',
+      maxTemp: prod.maxTemp != null ? String(prod.maxTemp) : '',
     });
     setShowProdEditModal(true);
   }
@@ -488,13 +560,13 @@ export default function ProductionPage() {
     const targetSales = payDebtForm.saleId
       ? sales.filter(s => s.id === payDebtForm.saleId)
       : sales
-          .filter(s => {
-            const matchesCust = payDebtForm.customerId
-              ? s.customerId === payDebtForm.customerId
-              : (s.buyerName || '').trim() === payDebtForm.customerName.trim();
-            return matchesCust && getSaleRemainingDebt(s) > 0;
-          })
-          .sort((a, b) => a.date.localeCompare(b.date));
+        .filter(s => {
+          const matchesCust = payDebtForm.customerId
+            ? s.customerId === payDebtForm.customerId
+            : (s.buyerName || '').trim() === payDebtForm.customerName.trim();
+          return matchesCust && getSaleRemainingDebt(s) > 0;
+        })
+        .sort((a, b) => a.date.localeCompare(b.date));
 
     for (const s of targetSales) {
       if (remainingToApply <= 0) break;
@@ -522,14 +594,14 @@ export default function ProductionPage() {
       const candidateSales = payment.saleId
         ? sales.filter(s => s.id === payment.saleId)
         : sales
-            .filter(s => {
-              const matchesCust = payment.customerId
-                ? s.customerId === payment.customerId
-                : (s.buyerName || '').trim() === payment.customerName.trim();
-              return matchesCust && getSalePaidAmount(s) > 0;
-            })
-            // عكس التوزيع: نخصم من الأحدث فالأقدم
-            .sort((a, b) => b.date.localeCompare(a.date) || (b.id || 0) - (a.id || 0));
+          .filter(s => {
+            const matchesCust = payment.customerId
+              ? s.customerId === payment.customerId
+              : (s.buyerName || '').trim() === payment.customerName.trim();
+            return matchesCust && getSalePaidAmount(s) > 0;
+          })
+          // عكس التوزيع: نخصم من الأحدث فالأقدم
+          .sort((a, b) => b.date.localeCompare(a.date) || (b.id || 0) - (a.id || 0));
 
       for (const s of candidateSales) {
         if (remainingToRevert <= 0 || !s.id) break;
@@ -656,6 +728,16 @@ export default function ProductionPage() {
     [debtPayments]
   );
 
+  const prodSaleStatuses = useMemo(
+    () => computeProductionEggSaleStatuses(productions, sales),
+    [productions, sales]
+  );
+
+  const tempAnalysis = useMemo(() => {
+    const scope = prodMonth ? productions.filter(p => getMonthKey(p.date) === prodMonth) : productions;
+    return computeTemperatureProductionAnalysis(scope);
+  }, [productions, prodMonth]);
+
   if (loading) return <AppShell><LoadingSpinner /></AppShell>;
 
   // فلترة حسب الشهر للعرض في الجدول
@@ -774,7 +856,7 @@ export default function ProductionPage() {
           {/* Quick Entry */}
           <Card className="p-5 mb-6">
             <h3 className="font-bold text-slate-800 mb-4">📝 تسجيل إنتاج يومي جديد</h3>
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
               <div>
                 <label className="block text-xs font-medium text-slate-600 mb-1">التاريخ</label>
                 <input type="date" value={prodForm.date} onChange={e => setProdForm(p => ({ ...p, date: e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
@@ -810,12 +892,40 @@ export default function ProductionPage() {
                 <label className="block text-xs font-medium text-slate-600 mb-1">استهلاك</label>
                 <input type="number" value={prodForm.personalUse} onChange={e => setProdForm(p => ({ ...p, personalUse: +e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
               </div>
+              <div>
+                <label className="block text-xs font-medium text-sky-700 mb-1">الحرارة الدنيا (°C)</label>
+                <input
+                  type="number"
+                  step="0.5"
+                  placeholder="مثال: 14"
+                  value={prodForm.minTemp}
+                  onChange={e => setProdForm(p => ({ ...p, minTemp: e.target.value }))}
+                  className="w-full px-3 py-2 border border-sky-200 rounded-lg text-sm focus:border-sky-400"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-rose-700 mb-1">الحرارة القصوى (°C)</label>
+                <input
+                  type="number"
+                  step="0.5"
+                  placeholder="مثال: 28"
+                  value={prodForm.maxTemp}
+                  onChange={e => setProdForm(p => ({ ...p, maxTemp: e.target.value }))}
+                  className="w-full px-3 py-2 border border-rose-200 rounded-lg text-sm focus:border-rose-400"
+                />
+              </div>
               <div className="flex items-end">
                 <button onClick={saveProduction} className="w-full py-2 bg-blue-600 text-white rounded-lg text-sm font-bold hover:bg-blue-700 transition">
                   حفظ الإنتاج ✓
                 </button>
               </div>
             </div>
+            {!showProdEditModal && prodDateError && (
+              <p className="mt-3 text-xs text-red-600 font-medium flex items-center gap-1.5">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                {prodDateError}
+              </p>
+            )}
             <div className="mt-3 flex gap-4 text-sm">
               <span className="text-blue-600 font-medium">صافي البيع: {Math.max(0, prodForm.totalEggsCollected - prodForm.brokenEggs - prodForm.incubatorEggs - prodForm.personalUse)}</span>
               <span className="text-emerald-600 font-medium">نسبة الإنتاج: {prodForm.activeHenCount > 0 ? formatPercent((prodForm.totalEggsCollected / prodForm.activeHenCount) * 100) : '0%'}</span>
@@ -828,6 +938,203 @@ export default function ProductionPage() {
             <Card className="p-4 text-center"><p className="text-xs text-slate-500">إجمالي البيض المجموع</p><p className="text-xl font-bold text-slate-800">{formatNumber(totalEggs)}</p></Card>
             <Card className="p-4 text-center"><p className="text-xs text-slate-500">صافي البيض المعد للبيع</p><p className="text-xl font-bold text-emerald-600">{formatNumber(totalSaleable)}</p></Card>
           </div>
+
+          {/* Temperature Impact Analysis Section */}
+          <Card className="p-5 mb-6 border-orange-100 bg-gradient-to-br from-white via-white to-amber-50/30">
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                  <Thermometer className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-800">تحليل تأثير الحرارة على الإنتاج</h3>
+                  <p className="text-xs text-slate-500">
+                    مقارنة نسبة الوضع والكسور والنفوق مع درجات الحرارة اليومية (النطاق المثالي {OPTIMAL_TEMP_MIN_C}–{OPTIMAL_TEMP_MAX_C}°C)
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <Badge color={tempAnalysis.trackedDays > 0 ? 'blue' : 'slate'}>
+                  {tempAnalysis.trackedDays} من {tempAnalysis.totalDays} يوم مرصود حرارياً
+                </Badge>
+                {tempAnalysis.overallAvgMinTemp !== null && (
+                  <span className="px-2.5 py-1 rounded-lg bg-sky-50 text-sky-700 border border-sky-200 font-semibold">
+                    متوسط الدنيا: {tempAnalysis.overallAvgMinTemp}°C
+                  </span>
+                )}
+                {tempAnalysis.overallAvgMaxTemp !== null && (
+                  <span className="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 font-semibold">
+                    متوسط القصوى: {tempAnalysis.overallAvgMaxTemp}°C
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className={cn(
+              'rounded-xl px-4 py-3 text-xs sm:text-sm font-medium border mb-4',
+              tempAnalysis.trackedDays === 0
+                ? 'bg-slate-50 text-slate-600 border-slate-200'
+                : tempAnalysis.rateDeltaOptimalVsHot !== null && tempAnalysis.rateDeltaOptimalVsHot > 1
+                  ? 'bg-amber-50 text-amber-900 border-amber-200'
+                  : 'bg-blue-50 text-blue-900 border-blue-200'
+            )}>
+              {tempAnalysis.insight}
+            </div>
+
+            {tempAnalysis.trackedDays > 0 && (
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-5">
+                  <div className="rounded-xl border border-sky-200 bg-sky-50/60 p-3.5">
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-xs font-bold text-sky-800">{tempAnalysis.coldStats.label}</span>
+                      <Badge color="blue">{tempAnalysis.coldStats.daysCount} يوم</Badge>
+                    </div>
+                    {tempAnalysis.coldStats.daysCount > 0 ? (
+                      <div className="space-y-1 text-xs text-slate-700">
+                        <p>متوسط الإنتاج: <strong className="text-sky-800 text-sm">{tempAnalysis.coldStats.avgLayingRate}%</strong></p>
+                        <p>نسبة الكسور: <strong>{tempAnalysis.coldStats.avgBrokenRate}%</strong> • النفوق: <strong>{tempAnalysis.coldStats.totalMortality}</strong></p>
+                        {tempAnalysis.rateDeltaOptimalVsCold !== null && tempAnalysis.rateDeltaOptimalVsCold !== 0 && (
+                          <p className={cn('font-semibold', tempAnalysis.rateDeltaOptimalVsCold > 0 ? 'text-amber-700' : 'text-emerald-700')}>
+                            {tempAnalysis.rateDeltaOptimalVsCold > 0
+                              ? `أقل من المثالي بـ ${tempAnalysis.rateDeltaOptimalVsCold}%`
+                              : `أعلى من المثالي بـ ${Math.abs(tempAnalysis.rateDeltaOptimalVsCold)}%`}
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-400">لا توجد أيام باردة مسجلة</p>
+                    )}
+                  </div>
+
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3.5">
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-xs font-bold text-emerald-800">{tempAnalysis.optimalStats.label}</span>
+                      <Badge color="green">{tempAnalysis.optimalStats.daysCount} يوم</Badge>
+                    </div>
+                    {tempAnalysis.optimalStats.daysCount > 0 ? (
+                      <div className="space-y-1 text-xs text-slate-700">
+                        <p>متوسط الإنتاج: <strong className="text-emerald-800 text-sm">{tempAnalysis.optimalStats.avgLayingRate}%</strong></p>
+                        <p>نسبة الكسور: <strong>{tempAnalysis.optimalStats.avgBrokenRate}%</strong> • النفوق: <strong>{tempAnalysis.optimalStats.totalMortality}</strong></p>
+                        {tempAnalysis.optimalStats.avgTemp !== null && (
+                          <p className="text-emerald-700 font-medium">متوسط الحرارة: {tempAnalysis.optimalStats.avgTemp}°C</p>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-400">لا توجد أيام مثالية مسجلة</p>
+                    )}
+                  </div>
+
+                  <div className="rounded-xl border border-rose-200 bg-rose-50/60 p-3.5">
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-xs font-bold text-rose-800">{tempAnalysis.hotStats.label}</span>
+                      <Badge color="red">{tempAnalysis.hotStats.daysCount} يوم</Badge>
+                    </div>
+                    {tempAnalysis.hotStats.daysCount > 0 ? (
+                      <div className="space-y-1 text-xs text-slate-700">
+                        <p>متوسط الإنتاج: <strong className="text-rose-800 text-sm">{tempAnalysis.hotStats.avgLayingRate}%</strong></p>
+                        <p>نسبة الكسور: <strong>{tempAnalysis.hotStats.avgBrokenRate}%</strong> • النفوق: <strong>{tempAnalysis.hotStats.totalMortality}</strong></p>
+                        {tempAnalysis.rateDeltaOptimalVsHot !== null && tempAnalysis.rateDeltaOptimalVsHot !== 0 && (
+                          <p className={cn('font-semibold', tempAnalysis.rateDeltaOptimalVsHot > 0 ? 'text-rose-700' : 'text-emerald-700')}>
+                            {tempAnalysis.rateDeltaOptimalVsHot > 0
+                              ? `أقل من المثالي بـ ${tempAnalysis.rateDeltaOptimalVsHot}%`
+                              : `أعلى من المثالي بـ ${Math.abs(tempAnalysis.rateDeltaOptimalVsHot)}%`}
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-400">لا توجد أيام إجهاد حراري مسجلة</p>
+                    )}
+                  </div>
+                </div>
+
+                {(tempAnalysis.lowestMinRecord || tempAnalysis.highestMaxRecord) && (
+                  <div className="flex flex-wrap gap-3 text-xs text-slate-600 mb-4">
+                    {tempAnalysis.lowestMinRecord && (
+                      <span className="px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200">
+                        ❄️ أبرد يوم: <strong className="text-sky-700">{tempAnalysis.lowestMinRecord.temp}°C</strong> ({formatDate(tempAnalysis.lowestMinRecord.date)}) — إنتاج <strong>{tempAnalysis.lowestMinRecord.productionRate}%</strong>
+                      </span>
+                    )}
+                    {tempAnalysis.highestMaxRecord && (
+                      <span className="px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200">
+                        ☀️ أحر يوم: <strong className="text-rose-700">{tempAnalysis.highestMaxRecord.temp}°C</strong> ({formatDate(tempAnalysis.highestMaxRecord.date)}) — إنتاج <strong>{tempAnalysis.highestMaxRecord.productionRate}%</strong>
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {tempAnalysis.chartPoints.length > 0 && (
+                  <div style={{ width: '100%', height: 270 }} className="flex items-center justify-center pt-1">
+                    {mounted ? (
+                      <ResponsiveContainer>
+                        <LineChart data={tempAnalysis.chartPoints}>
+                          <CartesianGrid strokeDasharray="3 3" />
+                          <XAxis dataKey="shortDate" tick={{ fontSize: 11 }} />
+                          <YAxis
+                            yAxisId="rate"
+                            orientation="right"
+                            domain={[0, 100]}
+                            tick={{ fontSize: 11 }}
+                            unit="%"
+                          />
+                          <YAxis
+                            yAxisId="temp"
+                            orientation="left"
+                            tick={{ fontSize: 11 }}
+                            unit="°"
+                          />
+                          <Tooltip content={<TempChartTooltip />} />
+                          <Legend />
+                          <ReferenceLine
+                            yAxisId="temp"
+                            y={OPTIMAL_TEMP_MAX_C}
+                            stroke="#fb7185"
+                            strokeDasharray="4 4"
+                          />
+                          <ReferenceLine
+                            yAxisId="temp"
+                            y={OPTIMAL_TEMP_MIN_C}
+                            stroke="#38bdf8"
+                            strokeDasharray="4 4"
+                          />
+                          <Line
+                            yAxisId="rate"
+                            type="monotone"
+                            dataKey="productionRate"
+                            name="نسبة الإنتاج (%)"
+                            stroke="#2563eb"
+                            strokeWidth={2.5}
+                            dot={{ r: 3 }}
+                          />
+                          <Line
+                            yAxisId="temp"
+                            type="monotone"
+                            dataKey="maxTemp"
+                            name="الحرارة القصوى (°C)"
+                            stroke="#ef4444"
+                            strokeWidth={2}
+                            connectNulls
+                            dot={{ r: 2.5 }}
+                          />
+                          <Line
+                            yAxisId="temp"
+                            type="monotone"
+                            dataKey="minTemp"
+                            name="الحرارة الدنيا (°C)"
+                            stroke="#0ea5e9"
+                            strokeWidth={2}
+                            connectNulls
+                            dot={{ r: 2.5 }}
+                          />
+                        </LineChart>
+                      </ResponsiveContainer>
+                    ) : (
+                      <span className="text-xs text-slate-400">جاري تحميل الرسم البياني للحرارة والإنتاج...</span>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </Card>
 
           {/* Filter */}
           <div className="mb-4">
@@ -850,6 +1157,8 @@ export default function ProductionPage() {
                   <th>فقاسة</th>
                   <th>استهلاك</th>
                   <th>للبيع</th>
+                  <th>حالة البيع</th>
+                  <th>الحرارة (°C)</th>
                   <th>النسبة</th>
                   <th className="text-center">إجراءات</th>
                 </tr>
@@ -857,44 +1166,96 @@ export default function ProductionPage() {
               <tbody>
                 {filteredProds.length === 0 ? (
                   <tr>
-                    <td colSpan={10} className="text-center py-6 text-slate-400">لا توجد سجلات إنتاج مسجلة</td>
+                    <td colSpan={12} className="text-center py-6 text-slate-400">لا توجد سجلات إنتاج مسجلة</td>
                   </tr>
                 ) : (
-                  filteredProds.map(p => (
-                    <tr key={p.id}>
-                      <td className="font-medium">{formatDate(p.date)}</td>
-                      <td>{p.activeHenCount}</td>
-                      <td className={p.dailyMortality > 0 ? 'text-red-600 font-bold' : ''}>{p.dailyMortality}</td>
-                      <td className="font-bold">{p.totalEggsCollected}</td>
-                      <td>{p.brokenEggs}</td>
-                      <td>{p.incubatorEggs}</td>
-                      <td>{p.personalUse}</td>
-                      <td className="font-bold text-emerald-600">{p.netSaleableEggs}</td>
-                      <td>
-                        <span className={cn('font-bold', p.productionRate >= 70 ? 'text-emerald-600' : p.productionRate >= 50 ? 'text-amber-600' : 'text-red-600')}>
-                          {formatPercent(p.productionRate)}
-                        </span>
-                      </td>
-                      <td className="text-center">
-                        <div className="flex items-center justify-center gap-1.5">
-                          <button
-                            onClick={() => openEditProdModal(p)}
-                            title="تعديل السجل"
-                            className="p-1.5 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition"
-                          >
-                            <Edit2 className="w-4 h-4" />
-                          </button>
-                          <button
-                            onClick={() => setDeleteProdId(p.id!)}
-                            title="حذف السجل"
-                            className="p-1.5 text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))
+                  filteredProds.map(p => {
+                    const saleAlloc = prodSaleStatuses.get(p);
+                    const tempBand = classifyTemperatureBand(p.minTemp, p.maxTemp);
+                    const hasMin = typeof p.minTemp === 'number' && Number.isFinite(p.minTemp);
+                    const hasMax = typeof p.maxTemp === 'number' && Number.isFinite(p.maxTemp);
+                    return (
+                      <tr key={p.id}>
+                        <td className="font-medium">{formatDate(p.date)}</td>
+                        <td>{p.activeHenCount}</td>
+                        <td className={p.dailyMortality > 0 ? 'text-red-600 font-bold' : ''}>{p.dailyMortality}</td>
+                        <td className="font-bold">{p.totalEggsCollected}</td>
+                        <td>{p.brokenEggs}</td>
+                        <td>{p.incubatorEggs}</td>
+                        <td>{p.personalUse}</td>
+                        <td className="font-bold text-emerald-600">{p.netSaleableEggs}</td>
+                        <td>
+                          {!saleAlloc || saleAlloc.totalSaleable <= 0 ? (
+                            <span className="text-xs text-slate-400">—</span>
+                          ) : saleAlloc.status === 'sold' ? (
+                            <div className="flex flex-col items-start gap-0.5">
+                              <Badge color="green">تم البيع</Badge>
+                              <span className="text-[11px] text-emerald-700 font-medium">
+                                بيع {saleAlloc.soldCount} من {saleAlloc.totalSaleable}
+                              </span>
+                            </div>
+                          ) : saleAlloc.status === 'partial' ? (
+                            <div className="flex flex-col items-start gap-0.5">
+                              <Badge color="amber">تم البيع بشكل جزئي</Badge>
+                              <span className="text-[11px] text-amber-700 font-bold">
+                                بيع {saleAlloc.soldCount} • متبقي {saleAlloc.remainingCount}
+                              </span>
+                            </div>
+                          ) : (
+                            <div className="flex flex-col items-start gap-0.5">
+                              <Badge color="slate">غير مباع</Badge>
+                              <span className="text-[11px] text-slate-500 font-medium">
+                                متوفر {saleAlloc.remainingCount}
+                              </span>
+                            </div>
+                          )}
+                        </td>
+                        <td>
+                          {tempBand === null ? (
+                            <span className="text-xs text-slate-400">—</span>
+                          ) : (
+                            <span className={cn(
+                              'inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-bold whitespace-nowrap',
+                              tempBand === 'hot'
+                                ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                                : tempBand === 'cold'
+                                  ? 'bg-sky-50 text-sky-700 border border-sky-200'
+                                  : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            )}>
+                              {hasMin && hasMax
+                                ? `${p.minTemp}° / ${p.maxTemp}°`
+                                : hasMin
+                                  ? `أدنى ${p.minTemp}°`
+                                  : `أعلى ${p.maxTemp}°`}
+                            </span>
+                          )}
+                        </td>
+                        <td>
+                          <span className={cn('font-bold', p.productionRate >= 70 ? 'text-emerald-600' : p.productionRate >= 50 ? 'text-amber-600' : 'text-red-600')}>
+                            {formatPercent(p.productionRate)}
+                          </span>
+                        </td>
+                        <td className="text-center">
+                          <div className="flex items-center justify-center gap-1.5">
+                            <button
+                              onClick={() => openEditProdModal(p)}
+                              title="تعديل السجل"
+                              className="p-1.5 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition"
+                            >
+                              <Edit2 className="w-4 h-4" />
+                            </button>
+                            <button
+                              onClick={() => setDeleteProdId(p.id!)}
+                              title="حذف السجل"
+                              className="p-1.5 text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -931,7 +1292,29 @@ export default function ProductionPage() {
                 <label className="block text-sm font-medium text-slate-700 mb-1">استهلاك شخصي</label>
                 <input type="number" value={prodForm.personalUse} onChange={e => setProdForm(p => ({ ...p, personalUse: +e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
               </div>
-              <div className="flex items-end">
+              <div>
+                <label className="block text-sm font-medium text-sky-700 mb-1">الحرارة الدنيا (°C)</label>
+                <input
+                  type="number"
+                  step="0.5"
+                  placeholder="اختياري"
+                  value={prodForm.minTemp}
+                  onChange={e => setProdForm(p => ({ ...p, minTemp: e.target.value }))}
+                  className="w-full px-3 py-2 border border-sky-200 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-rose-700 mb-1">الحرارة القصوى (°C)</label>
+                <input
+                  type="number"
+                  step="0.5"
+                  placeholder="اختياري"
+                  value={prodForm.maxTemp}
+                  onChange={e => setProdForm(p => ({ ...p, maxTemp: e.target.value }))}
+                  className="w-full px-3 py-2 border border-rose-200 rounded-lg"
+                />
+              </div>
+              <div className="col-span-2 flex items-end">
                 <div className="bg-blue-50 px-3 py-2 rounded-lg w-full text-center">
                   <span className="text-sm text-blue-700 font-bold">
                     صافي للبيع: {Math.max(0, prodForm.totalEggsCollected - prodForm.brokenEggs - prodForm.incubatorEggs - prodForm.personalUse)}

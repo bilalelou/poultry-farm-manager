@@ -77,10 +77,14 @@ vi.mock('../logger', () => ({
 import {
   adjustFlockLayerCount,
   applyDailyMortalityToFlock,
+  classifyTemperatureBand,
   computeEggInventorySummary,
+  computeProductionEggSaleStatuses,
   computeProductionMetrics,
+  computeTemperatureProductionAnalysis,
   getActiveLayingHensFromFlock,
   mergeDailyProductionRecords,
+  parseOptionalTemperature,
   previewEggSaleDeduction,
 } from '../flock-sync';
 import { checkAndRunAutoTransfers, transferRearingBatchToProduction } from '../transfer-helpers';
@@ -283,6 +287,70 @@ describe('flock-sync & transfer-helpers — مزامنة القطيع والنق
       expect(oversell.exceedsStock).toBe(true);
       expect(oversell.eggsToDeduct).toBe(30);
     });
+
+    it('يوزع المبيعات على صفوف الإنتاج من الأقدم للأحدث (تم البيع / بيع جزئي / غير مباع)', () => {
+      // مصفوفة مرتبة تنازلياً مثل الجدول في الواجهة (إجمالي 50 بيضة)
+      const newest = { id: 4, date: '2026-11-24', netSaleableEggs: 12 };
+      const middlePartial = { id: 3, date: '2026-11-23', netSaleableEggs: 13 };
+      const zeroRow = { id: 2, date: '2026-11-22', netSaleableEggs: 0 };
+      const oldest = { id: 1, date: '2026-11-21', netSaleableEggs: 25 };
+
+      // بيع 40 بيضة (1 صينية = 30 + 10 بيضات = 40)
+      // المتوقع (FIFO): الأقدم 25 مباع بالكامل -> الصفر 0 يُتخطى -> الأوسط 13 مباع بالكامل (المجموع 38)
+      // -> الأحدث 12 يُباع منه 2 فقط (38 + 2 = 40) ويتبقى 10!
+      const statusMap = computeProductionEggSaleStatuses(
+        [newest, middlePartial, zeroRow, oldest],
+        [
+          { type: 'eggs', quantity: 1, unitType: 'tray' },
+          { type: 'eggs', quantity: 10, unitType: 'unit' },
+        ]
+      );
+
+      expect(statusMap.get(oldest)).toEqual({
+        status: 'sold',
+        soldCount: 25,
+        remainingCount: 0,
+        totalSaleable: 25,
+      });
+      expect(statusMap.get(zeroRow)).toEqual({
+        status: 'unsold',
+        soldCount: 0,
+        remainingCount: 0,
+        totalSaleable: 0,
+      });
+      expect(statusMap.get(middlePartial)).toEqual({
+        status: 'sold',
+        soldCount: 13,
+        remainingCount: 0,
+        totalSaleable: 13,
+      });
+      expect(statusMap.get(newest)).toEqual({
+        status: 'partial',
+        soldCount: 2,
+        remainingCount: 10,
+        totalSaleable: 12,
+      });
+    });
+
+    it('يُظهر الصفوف الأحدث كغير مباعة متى اكتملت الكمية المباعة في الصفوف الأقدم', () => {
+      const r1 = { id: 1, date: '2026-11-20', netSaleableEggs: 20 };
+      const r2 = { id: 2, date: '2026-11-21', netSaleableEggs: 15 };
+      const r3 = { id: 3, date: '2026-11-22', netSaleableEggs: 15 };
+
+      const statusMap = computeProductionEggSaleStatuses(
+        [r3, r2, r1],
+        [{ type: 'eggs', quantity: 20, unitType: 'unit' }]
+      );
+
+      expect(statusMap.get(r1)?.status).toBe('sold');
+      expect(statusMap.get(r2)).toEqual({
+        status: 'unsold',
+        soldCount: 0,
+        remainingCount: 15,
+        totalSaleable: 15,
+      });
+      expect(statusMap.get(r3)?.status).toBe('unsold');
+    });
   });
 
   describe('transferRearingBatchToProduction & checkAndRunAutoTransfers', () => {
@@ -427,6 +495,184 @@ describe('flock-sync & transfer-helpers — مزامنة القطيع والنق
       expect(mockState.rearingBatches[1].status).toBe('rearing');
       expect(mockState.rearingBatches[2].status).toBe('rearing');
       expect(mockState.loggedEvents).toHaveLength(1);
+    });
+  });
+
+  describe('temperature tracking & analysis — تتبع وتحليل درجات الحرارة', () => {
+    it('يحول النصوص الفارغة إلى null ويحفظ الصفر والأرقام السالبة بدقة', () => {
+      expect(parseOptionalTemperature('')).toBeNull();
+      expect(parseOptionalTemperature('   ')).toBeNull();
+      expect(parseOptionalTemperature(null)).toBeNull();
+      expect(parseOptionalTemperature(undefined)).toBeNull();
+      expect(parseOptionalTemperature('0')).toBe(0);
+      expect(parseOptionalTemperature('-3.5')).toBe(-3.5);
+      expect(parseOptionalTemperature('32,4')).toBe(32.4);
+      expect(parseOptionalTemperature('abc')).toBeNull();
+    });
+
+    it('يصنف النطاقات الحرارية ويدمج السجلات المتكررة بالحفاظ على أدنى وأعلى حرارة', () => {
+      expect(classifyTemperatureBand(null, null)).toBeNull();
+      expect(classifyTemperatureBand(12, 28)).toBe('optimal');
+      expect(classifyTemperatureBand(10, 22)).toBe('cold');
+      expect(classifyTemperatureBand(18, 31)).toBe('hot');
+
+      const merged = mergeDailyProductionRecords(
+        {
+          id: 1,
+          date: '2026-12-01',
+          activeHenCount: 100,
+          dailyMortality: 0,
+          totalEggsCollected: 40,
+          brokenEggs: 1,
+          incubatorEggs: 0,
+          personalUse: 0,
+          netSaleableEggs: 39,
+          productionRate: 40,
+          minTemp: 14,
+          maxTemp: 25,
+        },
+        {
+          activeHenCount: 100,
+          dailyMortality: 1,
+          totalEggsCollected: 35,
+          brokenEggs: 0,
+          incubatorEggs: 0,
+          personalUse: 0,
+          minTemp: 11,
+          maxTemp: 29,
+        }
+      );
+
+      expect(merged.totalEggsCollected).toBe(75);
+      expect(merged.minTemp).toBe(11);
+      expect(merged.maxTemp).toBe(29);
+
+      const mergedWithoutTemp = mergeDailyProductionRecords(
+        {
+          id: 2,
+          date: '2026-12-02',
+          activeHenCount: 100,
+          dailyMortality: 0,
+          totalEggsCollected: 20,
+          brokenEggs: 0,
+          incubatorEggs: 0,
+          personalUse: 0,
+          netSaleableEggs: 20,
+          productionRate: 20,
+          minTemp: null,
+          maxTemp: null,
+        },
+        {
+          activeHenCount: 100,
+          dailyMortality: 0,
+          totalEggsCollected: 30,
+          brokenEggs: 0,
+          incubatorEggs: 0,
+          personalUse: 0,
+        }
+      );
+
+      expect(mergedWithoutTemp.minTemp).toBeNull();
+      expect(mergedWithoutTemp.maxTemp).toBeNull();
+    });
+
+    it('يحلل تأثير الحرارة على نسبة الوضع والكسور والنفوق ويرتب نقاط الرسم البياني', () => {
+      const analysis = computeTemperatureProductionAnalysis([
+        {
+          id: 3,
+          date: '2026-12-03',
+          activeHenCount: 100,
+          dailyMortality: 2,
+          totalEggsCollected: 60,
+          brokenEggs: 6,
+          incubatorEggs: 0,
+          personalUse: 0,
+          netSaleableEggs: 54,
+          productionRate: 60,
+          minTemp: 22,
+          maxTemp: 34, // hot
+        },
+        {
+          id: 1,
+          date: '2026-12-01',
+          activeHenCount: 100,
+          dailyMortality: 0,
+          totalEggsCollected: 80,
+          brokenEggs: 2,
+          incubatorEggs: 0,
+          personalUse: 0,
+          netSaleableEggs: 78,
+          productionRate: 80,
+          minTemp: 14,
+          maxTemp: 24, // optimal
+        },
+        {
+          id: 2,
+          date: '2026-12-02',
+          activeHenCount: 100,
+          dailyMortality: 1,
+          totalEggsCollected: 70,
+          brokenEggs: 2,
+          incubatorEggs: 0,
+          personalUse: 0,
+          netSaleableEggs: 68,
+          productionRate: 70,
+          minTemp: 8,
+          maxTemp: 17, // cold
+        },
+        {
+          id: 4,
+          date: '2026-11-30',
+          activeHenCount: 100,
+          dailyMortality: 0,
+          totalEggsCollected: 75,
+          brokenEggs: 0,
+          incubatorEggs: 0,
+          personalUse: 0,
+          netSaleableEggs: 75,
+          productionRate: 75,
+          minTemp: null,
+          maxTemp: null, // بدون حرارة: يُستثنى من التحليل الحراري
+        },
+      ]);
+
+      expect(analysis.totalDays).toBe(4);
+      expect(analysis.trackedDays).toBe(3);
+      expect(analysis.optimalStats.daysCount).toBe(1);
+      expect(analysis.optimalStats.avgLayingRate).toBe(80);
+      expect(analysis.hotStats.daysCount).toBe(1);
+      expect(analysis.hotStats.avgLayingRate).toBe(60);
+      expect(analysis.hotStats.avgBrokenRate).toBe(10);
+      expect(analysis.hotStats.totalMortality).toBe(2);
+      expect(analysis.coldStats.daysCount).toBe(1);
+      expect(analysis.coldStats.avgLayingRate).toBe(70);
+
+      expect(analysis.rateDeltaOptimalVsHot).toBe(20);
+      expect(analysis.rateDeltaOptimalVsCold).toBe(10);
+      expect(analysis.lowestMinRecord).toEqual({
+        date: '2026-12-02',
+        temp: 8,
+        productionRate: 70,
+      });
+      expect(analysis.highestMaxRecord).toEqual({
+        date: '2026-12-03',
+        temp: 34,
+        productionRate: 60,
+      });
+      expect(analysis.chartPoints.map(p => p.date)).toEqual([
+        '2026-12-01',
+        '2026-12-02',
+        '2026-12-03',
+      ]);
+      expect(analysis.insight).toContain('الإجهاد الحراري');
+      expect(analysis.insight).toContain('الأيام الباردة');
+    });
+
+    it('يعيد رسالة توجيهية واضحة عندما لا تتوفر درجات حرارة مسجلة', () => {
+      const emptyAnalysis = computeTemperatureProductionAnalysis([]);
+      expect(emptyAnalysis.trackedDays).toBe(0);
+      expect(emptyAnalysis.chartPoints).toEqual([]);
+      expect(emptyAnalysis.insight).toContain('لم يتم تسجيل درجات الحرارة');
     });
   });
 });

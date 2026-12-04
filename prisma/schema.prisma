@@ -98,6 +98,8 @@ model DailyProduction {
   personalUse        Int      @default(0)
   netSaleableEggs    Int
   productionRate     Float
+  minTemp            Float?
+  maxTemp            Float?
   notes              String?
 }
 

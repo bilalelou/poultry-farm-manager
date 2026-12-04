@@ -7,7 +7,12 @@ import { db, getSettings } from '@/lib/db';
 import type { Settings, DailyProduction, Expense, Sale, IncubatorBatch, RearingBatch, FlockGroup, PayableDebt } from '@/lib/types';
 import { PAYABLE_CATEGORY_LABELS } from '@/lib/types';
 import { formatCurrency, formatPercent, formatNumber, todayISO, addDays, getMonthKey, ARABIC_MONTHS, cn } from '@/lib/utils';
-import { getActiveLayingHensFromFlock, applyDailyMortalityToFlock, computeEggInventorySummary } from '@/lib/flock-sync';
+import {
+  getActiveLayingHensFromFlock,
+  applyDailyMortalityToFlock,
+  computeEggInventorySummary,
+  parseOptionalTemperature,
+} from '@/lib/flock-sync';
 import {
   DollarSign, TrendingDown, TrendingUp, Percent,
   Egg, Bird, BarChart3, Target, Plus, ClipboardList, Calendar, RotateCcw
@@ -59,10 +64,11 @@ export default function DashboardPage() {
   // Quick action modals
   const [showEggModal, setShowEggModal] = useState(false);
   const [showExpenseModal, setShowExpenseModal] = useState(false);
-  const [eggForm, setEggForm] = useState({ date: todayISO(), activeHenCount: 0, dailyMortality: 0, totalEggsCollected: 0, brokenEggs: 0, incubatorEggs: 0, personalUse: 0 });
+  const [eggForm, setEggForm] = useState({ date: todayISO(), activeHenCount: 0, dailyMortality: 0, totalEggsCollected: 0, brokenEggs: 0, incubatorEggs: 0, personalUse: 0, minTemp: '', maxTemp: '' });
+  const [eggTempError, setEggTempError] = useState<string | null>(null);
   const [expenseForm, setExpenseForm] = useState({ date: todayISO(), category: 'feed' as const, description: '', quantity: 1, unitPrice: 0 });
   const mounted = useSyncExternalStore(
-    () => () => {},
+    () => () => { },
     () => true,
     () => false
   );
@@ -210,7 +216,12 @@ export default function DashboardPage() {
 
     // Production trend (last 30 days when 'all', or all days in selected range)
     const trendSource = datePreset === 'all' ? productions.slice(-30) : productions;
-    const productionTrend = trendSource.map(p => ({ date: p.date.substring(5), rate: Math.round(p.productionRate * 10) / 10 }));
+    const productionTrend = trendSource.map(p => ({
+      date: p.date.substring(5),
+      rate: Math.round(p.productionRate * 10) / 10,
+      minTemp: typeof p.minTemp === 'number' && Number.isFinite(p.minTemp) ? p.minTemp : null,
+      maxTemp: typeof p.maxTemp === 'number' && Number.isFinite(p.maxTemp) ? p.maxTemp : null,
+    }));
 
     // Expense categories
     const catMap = new Map<string, number>();
@@ -254,10 +265,26 @@ export default function DashboardPage() {
   }, [rawSales, rawExpenses, rawProductions, rawBatches, rawRearingBatches, rawFlockGroups, rawPayableDebts, startDate, endDate, datePreset]);
 
   async function saveEggCollection() {
+    setEggTempError(null);
+    const parsedMinTemp = parseOptionalTemperature(eggForm.minTemp);
+    const parsedMaxTemp = parseOptionalTemperature(eggForm.maxTemp);
+    if (parsedMinTemp !== null && parsedMaxTemp !== null && parsedMinTemp > parsedMaxTemp) {
+      setEggTempError('درجة الحرارة الدنيا لا يمكن أن تتجاوز درجة الحرارة القصوى.');
+      return;
+    }
+
     const net = eggForm.totalEggsCollected - eggForm.brokenEggs - eggForm.incubatorEggs - eggForm.personalUse;
     const rate = eggForm.activeHenCount > 0 ? (eggForm.totalEggsCollected / eggForm.activeHenCount) * 100 : 0;
     await db.dailyProduction.add({
-      ...eggForm,
+      date: eggForm.date,
+      activeHenCount: eggForm.activeHenCount,
+      dailyMortality: eggForm.dailyMortality,
+      totalEggsCollected: eggForm.totalEggsCollected,
+      brokenEggs: eggForm.brokenEggs,
+      incubatorEggs: eggForm.incubatorEggs,
+      personalUse: eggForm.personalUse,
+      minTemp: parsedMinTemp,
+      maxTemp: parsedMaxTemp,
       netSaleableEggs: Math.max(0, net),
       productionRate: Math.round(rate * 10) / 10,
     });
@@ -265,7 +292,7 @@ export default function DashboardPage() {
       await applyDailyMortalityToFlock(eggForm.dailyMortality, eggForm.date, 'نفوق مسجل من لوحة القيادة');
     }
     setShowEggModal(false);
-    setEggForm({ date: todayISO(), activeHenCount: eggForm.activeHenCount, dailyMortality: 0, totalEggsCollected: 0, brokenEggs: 0, incubatorEggs: 0, personalUse: 0 });
+    setEggForm({ date: todayISO(), activeHenCount: eggForm.activeHenCount, dailyMortality: 0, totalEggsCollected: 0, brokenEggs: 0, incubatorEggs: 0, personalUse: 0, minTemp: '', maxTemp: '' });
     loadData();
   }
 
@@ -455,9 +482,19 @@ export default function DashboardPage() {
                 <LineChart data={productionTrend}>
                   <CartesianGrid strokeDasharray="3 3" />
                   <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-                  <YAxis domain={[0, 100]} tick={{ fontSize: 12 }} />
-                  <Tooltip formatter={(v) => `${v}%`} />
-                  <Line type="monotone" dataKey="rate" name="نسبة الإنتاج" stroke="#2563eb" strokeWidth={2} dot={{ r: 3 }} />
+                  <YAxis yAxisId="rate" orientation="right" domain={[0, 100]} tick={{ fontSize: 12 }} unit="%" />
+                  {productionTrend.some(p => p.minTemp !== null || p.maxTemp !== null) && (
+                    <YAxis yAxisId="temp" orientation="left" tick={{ fontSize: 11 }} unit="°" />
+                  )}
+                  <Tooltip formatter={(v, name) => (String(name).includes('الحرارة') ? `${v ?? ''}°C` : `${v ?? ''}%`)} />
+                  <Legend />
+                  <Line yAxisId="rate" type="monotone" dataKey="rate" name="نسبة الإنتاج" stroke="#2563eb" strokeWidth={2} dot={{ r: 3 }} />
+                  {productionTrend.some(p => p.maxTemp !== null) && (
+                    <Line yAxisId="temp" type="monotone" dataKey="maxTemp" name="الحرارة القصوى" stroke="#ef4444" strokeWidth={1.5} strokeDasharray="4 4" connectNulls dot={false} />
+                  )}
+                  {productionTrend.some(p => p.minTemp !== null) && (
+                    <Line yAxisId="temp" type="monotone" dataKey="minTemp" name="الحرارة الدنيا" stroke="#0ea5e9" strokeWidth={1.5} strokeDasharray="4 4" connectNulls dot={false} />
+                  )}
                 </LineChart>
               </ResponsiveContainer>
             ) : (
@@ -583,7 +620,15 @@ export default function DashboardPage() {
             <label className="block text-sm font-medium text-slate-700 mb-1">استهلاك شخصي</label>
             <input type="number" value={eggForm.personalUse} onChange={e => setEggForm(p => ({ ...p, personalUse: +e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
           </div>
-          <div className="flex items-end">
+          <div>
+            <label className="block text-sm font-medium text-sky-700 mb-1">الحرارة الدنيا (°C)</label>
+            <input type="number" step="0.5" placeholder="اختياري" value={eggForm.minTemp} onChange={e => setEggForm(p => ({ ...p, minTemp: e.target.value }))} className="w-full px-3 py-2 border border-sky-200 rounded-lg" />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-rose-700 mb-1">الحرارة القصوى (°C)</label>
+            <input type="number" step="0.5" placeholder="اختياري" value={eggForm.maxTemp} onChange={e => setEggForm(p => ({ ...p, maxTemp: e.target.value }))} className="w-full px-3 py-2 border border-rose-200 rounded-lg" />
+          </div>
+          <div className="col-span-2 flex items-end">
             <div className="bg-blue-50 px-3 py-2 rounded-lg w-full text-center">
               <span className="text-sm text-blue-700 font-bold">
                 صافي البيع: {Math.max(0, eggForm.totalEggsCollected - eggForm.brokenEggs - eggForm.incubatorEggs - eggForm.personalUse)}
@@ -591,6 +636,9 @@ export default function DashboardPage() {
             </div>
           </div>
         </div>
+        {eggTempError && (
+          <p className="mt-3 text-sm text-red-600 font-medium">{eggTempError}</p>
+        )}
         <button onClick={saveEggCollection} className="mt-5 w-full py-3 bg-blue-600 text-white rounded-xl font-bold hover:bg-blue-700 transition">
           حفظ
         </button>

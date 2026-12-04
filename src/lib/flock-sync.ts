@@ -14,6 +14,15 @@ export interface EggInventorySummary {
   estimatedValue: number;
 }
 
+export type EggSaleAllocationStatus = 'sold' | 'partial' | 'unsold';
+
+export interface EggProductionSaleStatus {
+  status: EggSaleAllocationStatus;
+  soldCount: number;
+  remainingCount: number;
+  totalSaleable: number;
+}
+
 /**
  * تحويل كمية البيع إلى عدد بيضات (الصينية = 30 بيضة)
  */
@@ -62,6 +71,58 @@ export function previewEggSaleDeduction(
 }
 
 /**
+ * توزيع الكميات المباعة من البيض على صفوف الإنتاج اليومي بنظام الأقدم أولاً (FIFO):
+ * - يمتلئ كل صف قديم بـ 'sold' (تم البيع) حتى يستنفد الكمية المباعة
+ * - الصف الذي يكتمل عنده البيع مع وجود بقية يظهر 'partial' (تم البيع بشكل جزئي + العدد المباع والمتبقي)
+ * - الصفوف الأحدث المتبقية تظهر 'unsold'
+ */
+export function computeProductionEggSaleStatuses<
+  T extends Pick<DailyProduction, 'id' | 'date' | 'netSaleableEggs'>
+>(
+  productions: T[],
+  sales: Array<Pick<Sale, 'type' | 'quantity' | 'unitType'>>
+): Map<T, EggProductionSaleStatus> {
+  let remainingSold = sales
+    .filter(s => s.type === 'eggs')
+    .reduce((sum, s) => sum + toEggUnits(s.quantity, s.unitType), 0);
+
+  const orderedOldestFirst = [...productions].sort(
+    (a, b) => a.date.localeCompare(b.date) || (a.id ?? 0) - (b.id ?? 0)
+  );
+
+  const result = new Map<T, EggProductionSaleStatus>();
+
+  for (const row of orderedOldestFirst) {
+    const totalSaleable = Math.max(0, row.netSaleableEggs || 0);
+    if (totalSaleable === 0) {
+      result.set(row, {
+        status: 'unsold',
+        soldCount: 0,
+        remainingCount: 0,
+        totalSaleable: 0,
+      });
+      continue;
+    }
+
+    const soldCount = Math.min(totalSaleable, Math.max(0, remainingSold));
+    const remainingCount = Math.max(0, totalSaleable - soldCount);
+    remainingSold = Math.max(0, remainingSold - soldCount);
+
+    const status: EggSaleAllocationStatus =
+      soldCount >= totalSaleable ? 'sold' : soldCount > 0 ? 'partial' : 'unsold';
+
+    result.set(row, {
+      status,
+      soldCount,
+      remainingCount,
+      totalSaleable,
+    });
+  }
+
+  return result;
+}
+
+/**
  * حساب صافي البيض القابل للبيع ونسبة الإنتاج اليومية بدقة
  */
 export function computeProductionMetrics(
@@ -86,7 +147,14 @@ export function mergeDailyProductionRecords(
   existing: DailyProduction,
   incoming: Pick<
     DailyProduction,
-    'activeHenCount' | 'dailyMortality' | 'totalEggsCollected' | 'brokenEggs' | 'incubatorEggs' | 'personalUse'
+    | 'activeHenCount'
+    | 'dailyMortality'
+    | 'totalEggsCollected'
+    | 'brokenEggs'
+    | 'incubatorEggs'
+    | 'personalUse'
+    | 'minTemp'
+    | 'maxTemp'
   >
 ): Omit<DailyProduction, 'id'> {
   const activeHenCount = existing.activeHenCount > 0 ? existing.activeHenCount : incoming.activeHenCount;
@@ -103,6 +171,18 @@ export function mergeDailyProductionRecords(
     personalUse
   );
 
+  const minCandidates = [existing.minTemp, incoming.minTemp].filter(
+    (v): v is number => typeof v === 'number' && Number.isFinite(v)
+  );
+  const maxCandidates = [existing.maxTemp, incoming.maxTemp].filter(
+    (v): v is number => typeof v === 'number' && Number.isFinite(v)
+  );
+  let minTemp: number | null = minCandidates.length > 0 ? Math.min(...minCandidates) : null;
+  let maxTemp: number | null = maxCandidates.length > 0 ? Math.max(...maxCandidates) : null;
+  if (minTemp !== null && maxTemp !== null && minTemp > maxTemp) {
+    [minTemp, maxTemp] = [maxTemp, minTemp];
+  }
+
   return {
     date: existing.date,
     activeHenCount,
@@ -113,6 +193,8 @@ export function mergeDailyProductionRecords(
     personalUse,
     netSaleableEggs,
     productionRate,
+    minTemp,
+    maxTemp,
     notes: existing.notes,
   };
 }
@@ -214,4 +296,277 @@ export async function applyDailyMortalityToFlock(
 ): Promise<void> {
   if (!mortalityCount || mortalityCount <= 0) return;
   await adjustFlockLayerCount(mortalityCount, date, sourceNote);
+}
+
+export const OPTIMAL_TEMP_MIN_C = 12;
+export const OPTIMAL_TEMP_MAX_C = 28;
+
+export type TemperatureBand = 'cold' | 'optimal' | 'hot';
+
+export interface TemperatureBandStats {
+  band: TemperatureBand;
+  label: string;
+  daysCount: number;
+  avgLayingRate: number;
+  avgBrokenRate: number;
+  totalMortality: number;
+  avgMortalityPerDay: number;
+  avgTemp: number | null;
+}
+
+export interface TemperatureChartPoint {
+  date: string;
+  shortDate: string;
+  minTemp: number | null;
+  maxTemp: number | null;
+  avgTemp: number | null;
+  productionRate: number;
+  brokenRate: number;
+  dailyMortality: number;
+  band: TemperatureBand | null;
+}
+
+export interface TemperatureProductionAnalysis {
+  totalDays: number;
+  trackedDays: number;
+  coldStats: TemperatureBandStats;
+  optimalStats: TemperatureBandStats;
+  hotStats: TemperatureBandStats;
+  overallAvgMinTemp: number | null;
+  overallAvgMaxTemp: number | null;
+  lowestMinRecord: { date: string; temp: number; productionRate: number } | null;
+  highestMaxRecord: { date: string; temp: number; productionRate: number } | null;
+  rateDeltaOptimalVsHot: number | null;
+  rateDeltaOptimalVsCold: number | null;
+  chartPoints: TemperatureChartPoint[];
+  insight: string;
+}
+
+export function parseOptionalTemperature(raw: string | number | null | undefined): number | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  const trimmed = raw.trim().replace(',', '.');
+  if (trimmed === '') return null;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function isValidTemp(value: number | null | undefined): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+export function classifyTemperatureBand(
+  minTemp?: number | null,
+  maxTemp?: number | null
+): TemperatureBand | null {
+  const hasMin = isValidTemp(minTemp);
+  const hasMax = isValidTemp(maxTemp);
+  if (!hasMin && !hasMax) return null;
+
+  if (hasMax && maxTemp > OPTIMAL_TEMP_MAX_C) return 'hot';
+  if (hasMin && minTemp < OPTIMAL_TEMP_MIN_C) return 'cold';
+  if (!hasMin && hasMax && maxTemp < OPTIMAL_TEMP_MIN_C) return 'cold';
+  if (!hasMax && hasMin && minTemp > OPTIMAL_TEMP_MAX_C) return 'hot';
+  return 'optimal';
+}
+
+function computeBandStats(
+  band: TemperatureBand,
+  label: string,
+  items: { prod: DailyProduction; avgTemp: number | null }[]
+): TemperatureBandStats {
+  if (items.length === 0) {
+    return {
+      band,
+      label,
+      daysCount: 0,
+      avgLayingRate: 0,
+      avgBrokenRate: 0,
+      totalMortality: 0,
+      avgMortalityPerDay: 0,
+      avgTemp: null,
+    };
+  }
+
+  const totalRate = items.reduce((sum, item) => sum + (item.prod.productionRate || 0), 0);
+  const totalEggs = items.reduce((sum, item) => sum + Math.max(0, item.prod.totalEggsCollected || 0), 0);
+  const totalBroken = items.reduce((sum, item) => sum + Math.max(0, item.prod.brokenEggs || 0), 0);
+  const totalMortality = items.reduce((sum, item) => sum + Math.max(0, item.prod.dailyMortality || 0), 0);
+  const validAvgs = items.map(i => i.avgTemp).filter((t): t is number => t !== null);
+
+  return {
+    band,
+    label,
+    daysCount: items.length,
+    avgLayingRate: Math.round((totalRate / items.length) * 10) / 10,
+    avgBrokenRate: totalEggs > 0 ? Math.round((totalBroken / totalEggs) * 1000) / 10 : 0,
+    totalMortality,
+    avgMortalityPerDay: Math.round((totalMortality / items.length) * 10) / 10,
+    avgTemp:
+      validAvgs.length > 0
+        ? Math.round((validAvgs.reduce((s, v) => s + v, 0) / validAvgs.length) * 10) / 10
+        : null,
+  };
+}
+
+/**
+ * تحليل تأثير درجات الحرارة اليومية (الدنيا والقصوى) على نسبة وضع البيض والكسور والنفوق
+ */
+export function computeTemperatureProductionAnalysis(
+  productions: DailyProduction[]
+): TemperatureProductionAnalysis {
+  const sorted = [...productions].sort((a, b) => a.date.localeCompare(b.date));
+  const groups: Record<TemperatureBand, { prod: DailyProduction; avgTemp: number | null }[]> = {
+    cold: [],
+    optimal: [],
+    hot: [],
+  };
+
+  const minValues: number[] = [];
+  const maxValues: number[] = [];
+  let lowestMinRecord: { date: string; temp: number; productionRate: number } | null = null;
+  let highestMaxRecord: { date: string; temp: number; productionRate: number } | null = null;
+  const chartPoints: TemperatureChartPoint[] = [];
+
+  for (const p of sorted) {
+    const minT = isValidTemp(p.minTemp) ? p.minTemp : null;
+    const maxT = isValidTemp(p.maxTemp) ? p.maxTemp : null;
+    const band = classifyTemperatureBand(minT, maxT);
+    if (band === null) continue;
+
+    const avgTemp =
+      minT !== null && maxT !== null
+        ? Math.round(((minT + maxT) / 2) * 10) / 10
+        : minT ?? maxT;
+
+    groups[band].push({ prod: p, avgTemp });
+
+    if (minT !== null) {
+      minValues.push(minT);
+      if (!lowestMinRecord || minT < lowestMinRecord.temp) {
+        lowestMinRecord = {
+          date: p.date,
+          temp: minT,
+          productionRate: Math.round((p.productionRate || 0) * 10) / 10,
+        };
+      }
+    }
+
+    if (maxT !== null) {
+      maxValues.push(maxT);
+      if (!highestMaxRecord || maxT > highestMaxRecord.temp) {
+        highestMaxRecord = {
+          date: p.date,
+          temp: maxT,
+          productionRate: Math.round((p.productionRate || 0) * 10) / 10,
+        };
+      }
+    }
+
+    const brokenRate =
+      p.totalEggsCollected > 0
+        ? Math.round(((p.brokenEggs || 0) / p.totalEggsCollected) * 1000) / 10
+        : 0;
+
+    chartPoints.push({
+      date: p.date,
+      shortDate: p.date.slice(5),
+      minTemp: minT,
+      maxTemp: maxT,
+      avgTemp,
+      productionRate: Math.round((p.productionRate || 0) * 10) / 10,
+      brokenRate,
+      dailyMortality: p.dailyMortality || 0,
+      band,
+    });
+  }
+
+  const coldStats = computeBandStats('cold', `بارد (< ${OPTIMAL_TEMP_MIN_C}°C)`, groups.cold);
+  const optimalStats = computeBandStats(
+    'optimal',
+    `مثالي (${OPTIMAL_TEMP_MIN_C}–${OPTIMAL_TEMP_MAX_C}°C)`,
+    groups.optimal
+  );
+  const hotStats = computeBandStats('hot', `إجهاد حراري (> ${OPTIMAL_TEMP_MAX_C}°C)`, groups.hot);
+
+  const trackedDays = chartPoints.length;
+  const overallAvgMinTemp =
+    minValues.length > 0
+      ? Math.round((minValues.reduce((s, v) => s + v, 0) / minValues.length) * 10) / 10
+      : null;
+  const overallAvgMaxTemp =
+    maxValues.length > 0
+      ? Math.round((maxValues.reduce((s, v) => s + v, 0) / maxValues.length) * 10) / 10
+      : null;
+
+  const rateDeltaOptimalVsHot =
+    optimalStats.daysCount > 0 && hotStats.daysCount > 0
+      ? Math.round((optimalStats.avgLayingRate - hotStats.avgLayingRate) * 10) / 10
+      : null;
+  const rateDeltaOptimalVsCold =
+    optimalStats.daysCount > 0 && coldStats.daysCount > 0
+      ? Math.round((optimalStats.avgLayingRate - coldStats.avgLayingRate) * 10) / 10
+      : null;
+
+  let insight = '';
+  if (trackedDays === 0) {
+    insight =
+      'لم يتم تسجيل درجات الحرارة اليومية بعد. أدخل الحرارة الدنيا والقصوى عند تسجيل الإنتاج لبدء تحليل تأثير المناخ على نسبة الوضع والكسور.';
+  } else if (trackedDays < 3) {
+    insight = `تم رصد الحرارة لـ ${trackedDays} ${
+      trackedDays === 1 ? 'يوم' : 'أيام'
+    }. أضف 3 أيام على الأقل للحصول على مقارنة موثوقة بين الأيام المعتدلة وأيام البرد أو الإجهاد الحراري.`;
+  } else {
+    const notes: string[] = [];
+    if (rateDeltaOptimalVsHot !== null) {
+      if (rateDeltaOptimalVsHot > 1) {
+        notes.push(
+          `تراجع معدل الوضع بـ ${rateDeltaOptimalVsHot}% خلال أيام الإجهاد الحراري (> ${OPTIMAL_TEMP_MAX_C}°C) مقارنة بالنطاق المثالي؛ يُنصح بتعزيز التهوية وتبريد مياه الشرب.`
+        );
+      } else if (rateDeltaOptimalVsHot < -1) {
+        notes.push(
+          `ارتفع معدل الوضع بنسبة ${Math.abs(rateDeltaOptimalVsHot)}% في الأيام الحارة، مع ضرورة مراقبة الكسور (${hotStats.avgBrokenRate}%) والنفوق.`
+        );
+      }
+    }
+    if (rateDeltaOptimalVsCold !== null && rateDeltaOptimalVsCold > 1) {
+      notes.push(
+        `انخفض معدل الوضع بـ ${rateDeltaOptimalVsCold}% في الأيام الباردة (< ${OPTIMAL_TEMP_MIN_C}°C) مقارنة بالنطاق المثالي؛ يُنصح بتدفئة العنبر وتقليل تيارات الهواء ليلاً.`
+      );
+    }
+    if (
+      optimalStats.daysCount > 0 &&
+      hotStats.daysCount > 0 &&
+      hotStats.avgBrokenRate > optimalStats.avgBrokenRate + 0.5
+    ) {
+      notes.push(
+        `ارتفعت نسبة البيض المكسور في الحرارة المرتفعة إلى ${hotStats.avgBrokenRate}% مقابل ${optimalStats.avgBrokenRate}% في الجو المعتدل.`
+      );
+    }
+    if (notes.length === 0) {
+      if (optimalStats.daysCount === trackedDays) {
+        insight = `جميع الأيام المرصودة (${trackedDays} يوم) تقع ضمن النطاق الحراري المثالي (${OPTIMAL_TEMP_MIN_C}–${OPTIMAL_TEMP_MAX_C}°C) بمتوسط إنتاج ${optimalStats.avgLayingRate}%.`;
+      } else {
+        insight = `أداء القطيع مستقر حرارياً عبر ${trackedDays} يوماً مرصوداً؛ واصل تسجيل الحرارة يومياً لرصد أي انحراف مبكراً.`;
+      }
+    } else {
+      insight = notes.join(' ');
+    }
+  }
+
+  return {
+    totalDays: productions.length,
+    trackedDays,
+    coldStats,
+    optimalStats,
+    hotStats,
+    overallAvgMinTemp,
+    overallAvgMaxTemp,
+    lowestMinRecord,
+    highestMaxRecord,
+    rateDeltaOptimalVsHot,
+    rateDeltaOptimalVsCold,
+    chartPoints,
+    insight,
+  };
 }

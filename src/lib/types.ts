@@ -139,6 +139,8 @@ export interface DailyProduction {
   personalUse: number;
   netSaleableEggs: number; // محسوب
   productionRate: number;  // محسوب (%)
+  minTemp?: number | null; // درجة الحرارة الدنيا (°C)
+  maxTemp?: number | null; // درجة الحرارة القصوى (°C)
   notes?: string;
 }
 
@@ -467,6 +469,8 @@ export interface FounderMemberItem {
 
 export interface CoopFoundingDocsConfig {
   coopName?: string;
+  nameCertRef?: string;
+  sessionSecretary?: string;
   managerName?: string;
   managerCin?: string;
   managerMandate?: string;
@@ -475,10 +479,13 @@ export interface CoopFoundingDocsConfig {
   assemblyTimeStart?: string;
   assemblyTimeEnd?: string;
   cityPlace?: string;
+  territorialScope?: string;
   headquartersAddress?: string;
   ownerName?: string;
   ownerCin?: string;
   ownerAddress?: string;
+  ownerCapacity?: string;
+  propertyRef?: string;
   totalCapital?: number;
   totalShares?: number;
   shareValue?: number;

@@ -1040,7 +1040,7 @@ export default function CooperativePage() {
         <CooperativeDocuments
           profile={profile}
           members={members}
-          onProfileUpdated={updated => setProfile(updated)}
+          onProfileUpdated={setProfile}
         />
       )}
 

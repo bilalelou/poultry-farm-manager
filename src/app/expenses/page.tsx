@@ -6,7 +6,11 @@ import { Card, Badge, Modal, LoadingSpinner, ConfirmDialog } from '@/components/
 import { db, getSettings } from '@/lib/db';
 import type { Expense, Settings, ExpenseCategory, FeedMovement, FeedStockType, FeedMovementType, FlockGroup } from '@/lib/types';
 import { EXPENSE_CATEGORY_LABELS, EXPENSE_SCOPE_LABELS, EXPENSE_TYPE_LABELS, FEED_TYPE_LABELS, FEED_MOVEMENT_LABELS } from '@/lib/types';
-import { computeFeedInventory } from '@/lib/feed-inventory';
+import {
+  calculateStockAdjustmentDelta,
+  computeFeedInventory,
+  computeRunningFeedBalanceMap,
+} from '@/lib/feed-inventory';
 import { formatCurrency, formatDate, formatNumber, todayISO, getMonthKey, ARABIC_MONTHS, cn } from '@/lib/utils';
 import { Plus, Wallet, TrendingUp, Edit2, Trash2, Wheat, AlertTriangle, CheckCircle2 } from 'lucide-react';
 
@@ -43,8 +47,10 @@ export default function ExpensesPage() {
     feedKg: 50,
   });
 
-  // Feed Movement Modal
+  // Feed Movement & Stock Adjustment Modals
   const [showFeedModal, setShowFeedModal] = useState(false);
+  const [editingFeedId, setEditingFeedId] = useState<number | null>(null);
+  const [feedFormError, setFeedFormError] = useState('');
   const [deleteFeedId, setDeleteFeedId] = useState<number | null>(null);
   const [feedForm, setFeedForm] = useState({
     date: todayISO(),
@@ -52,6 +58,14 @@ export default function ExpensesPage() {
     feedType: 'layer' as FeedStockType,
     quantityKg: 0,
     cost: 0,
+    notes: '',
+  });
+
+  const [showAdjustStockModal, setShowAdjustStockModal] = useState(false);
+  const [adjustForm, setAdjustForm] = useState({
+    date: todayISO(),
+    feedType: 'layer' as FeedStockType,
+    targetKg: 0,
     notes: '',
   });
 
@@ -71,7 +85,9 @@ export default function ExpensesPage() {
     ]);
     setSettings(s);
     setExpenses(exp);
-    setFeedMovements(fm);
+    setFeedMovements(
+      [...fm].sort((a, b) => b.date.localeCompare(a.date) || (b.id ?? 0) - (a.id ?? 0))
+    );
     setFlockGroups(fg);
 
     // Build cash flow
@@ -186,17 +202,97 @@ export default function ExpensesPage() {
     loadData();
   }
 
+  function openCreateFeedModal() {
+    setEditingFeedId(null);
+    setFeedFormError('');
+    setFeedForm({
+      date: todayISO(),
+      movementType: 'consumption',
+      feedType: 'layer',
+      quantityKg: feedInventory?.dailyFlockConsumptionKg || 5,
+      cost: 0,
+      notes: '',
+    });
+    setShowFeedModal(true);
+  }
+
+  function openEditFeedModal(m: FeedMovement) {
+    setEditingFeedId(m.id ?? null);
+    setFeedFormError('');
+    setFeedForm({
+      date: m.date,
+      movementType: m.movementType,
+      feedType: m.feedType,
+      quantityKg: m.quantityKg,
+      cost: m.cost || 0,
+      notes: m.notes || '',
+    });
+    setShowFeedModal(true);
+  }
+
+  function openAdjustStockModal(feedType: FeedStockType) {
+    const currentKg = feedInventory?.stockByType[feedType] ?? 0;
+    setAdjustForm({
+      date: todayISO(),
+      feedType,
+      targetKg: currentKg,
+      notes: '',
+    });
+    setShowAdjustStockModal(true);
+  }
+
   async function saveFeedMovement() {
-    if (feedForm.quantityKg === 0) return;
-    await db.feedMovements.add({
+    const qty = Number(feedForm.quantityKg);
+    if (!Number.isFinite(qty) || qty === 0) {
+      setFeedFormError('يرجى إدخال كمية صحيحة غير صفرية');
+      return;
+    }
+    if ((feedForm.movementType === 'purchase' || feedForm.movementType === 'consumption') && qty < 0) {
+      setFeedFormError('الكمية في حركة الشراء أو الاستهلاك يجب أن تكون قيمة موجبة');
+      return;
+    }
+
+    setFeedFormError('');
+    const payload = {
       date: feedForm.date,
       movementType: feedForm.movementType,
       feedType: feedForm.feedType,
-      quantityKg: Number(feedForm.quantityKg),
-      cost: Number(feedForm.cost) || 0,
-      notes: feedForm.notes || undefined,
-    });
+      quantityKg: qty,
+      cost: feedForm.movementType === 'purchase' ? Math.max(0, Number(feedForm.cost) || 0) : 0,
+      notes: feedForm.notes.trim() || null,
+    };
+
+    if (editingFeedId) {
+      await db.feedMovements.update(editingFeedId, payload);
+    } else {
+      await db.feedMovements.add({
+        ...payload,
+        notes: feedForm.notes.trim() || undefined,
+      });
+    }
+
     setShowFeedModal(false);
+    setEditingFeedId(null);
+    loadData();
+  }
+
+  async function saveStockAdjustment() {
+    const targetKg = Math.max(0, Number(adjustForm.targetKg) || 0);
+    const delta = calculateStockAdjustmentDelta(feedMovements, adjustForm.feedType, targetKg);
+    if (delta === 0) {
+      setShowAdjustStockModal(false);
+      return;
+    }
+    const prevKg = feedInventory?.stockByType[adjustForm.feedType] ?? 0;
+    await db.feedMovements.add({
+      date: adjustForm.date,
+      movementType: 'adjustment',
+      feedType: adjustForm.feedType,
+      quantityKg: delta,
+      cost: 0,
+      notes: adjustForm.notes.trim() || `تعديل الرصيد الفعلي: من ${prevKg} كغ إلى ${targetKg} كغ`,
+    });
+    setShowAdjustStockModal(false);
     loadData();
   }
 
@@ -220,6 +316,11 @@ export default function ExpensesPage() {
     if (!settings) return null;
     return computeFeedInventory(feedMovements, flockGroups, settings);
   }, [feedMovements, flockGroups, settings]);
+
+  const runningBalanceMap = useMemo(
+    () => computeRunningFeedBalanceMap(feedMovements),
+    [feedMovements]
+  );
 
   if (loading) return <AppShell><LoadingSpinner /></AppShell>;
 
@@ -442,21 +543,31 @@ export default function ExpensesPage() {
       {tab === 'feedStock' && feedInventory && (
         <>
           {/* Low stock alert banner */}
-          {(feedInventory.currentStockKg <= 20 || (feedInventory.daysRemaining !== null && feedInventory.daysRemaining <= 5)) && (
+          {(feedInventory.estimatedRemainingKg <= 20 ||
+            (feedInventory.estimatedDaysRemainingFromLive !== null && feedInventory.estimatedDaysRemainingFromLive <= 5)) && (
             <div className="mb-6 p-4 bg-amber-50 border border-amber-300 rounded-xl flex items-center gap-3 text-amber-800">
               <AlertTriangle className="w-5 h-5 shrink-0 text-amber-600" />
               <div className="text-sm font-medium">
-                <strong>تنبيه مخزون العلف:</strong> الكمية المتبقية ({formatNumber(feedInventory.currentStockKg)} كغ)
-                {feedInventory.daysRemaining !== null ? ` تكفي لـ ${feedInventory.daysRemaining} أيام فقط` : ''} — ينصح بالتزود بالعلف قريباً.
+                <strong>تنبيه مخزون العلف:</strong> العلف المتبقي التقديري ({formatNumber(feedInventory.estimatedRemainingKg)} كغ)
+                {feedInventory.estimatedDaysRemainingFromLive !== null ? ` يكفي لـ ${feedInventory.estimatedDaysRemainingFromLive} أيام فقط` : ''} — ينصح بالتزود بالعلف قريباً.
               </div>
             </div>
           )}
 
           {/* KPI Cards */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4 mb-6">
             <Card className="p-4 bg-gradient-to-br from-emerald-50 to-white border-emerald-200">
-              <p className="text-xs font-bold text-emerald-700 mb-1">المخزون الحالي للعلف</p>
+              <p className="text-xs font-bold text-emerald-700 mb-1">المخزون المسجل للعلف</p>
               <p className="text-2xl font-black text-emerald-900">{formatNumber(feedInventory.currentStockKg)} <span className="text-sm font-normal">كغ</span></p>
+            </Card>
+            <Card className="p-4 bg-gradient-to-br from-teal-50 to-white border-teal-200">
+              <p className="text-xs font-bold text-teal-700 mb-1">العلف المتبقي (تقديري)</p>
+              <p className="text-2xl font-black text-teal-900">{formatNumber(feedInventory.estimatedRemainingKg)} <span className="text-sm font-normal">كغ</span></p>
+              <p className="text-[11px] text-teal-700/80 mt-1">
+                {feedInventory.estimatedRemainingKg < feedInventory.currentStockKg
+                  ? `بعد خصم ${formatNumber(Math.round((feedInventory.currentStockKg - feedInventory.estimatedRemainingKg) * 100) / 100)} كغ استهلاك غير مسجل`
+                  : 'مطابق للمسجل حتى اليوم'}
+              </p>
             </Card>
             <Card className="p-4 bg-gradient-to-br from-blue-50 to-white border-blue-200">
               <p className="text-xs font-bold text-blue-700 mb-1">الاستهلاك اليومي المقدر للقطيع</p>
@@ -465,10 +576,10 @@ export default function ExpensesPage() {
             <Card className="p-4 bg-gradient-to-br from-amber-50 to-white border-amber-200">
               <p className="text-xs font-bold text-amber-700 mb-1">يكفي لمدة (تقديري)</p>
               <p className="text-2xl font-black text-amber-900">
-                {feedInventory.daysRemaining !== null ? `${feedInventory.daysRemaining} يوم` : '—'}
+                {feedInventory.estimatedDaysRemainingFromLive !== null ? `${feedInventory.estimatedDaysRemainingFromLive} يوم` : '—'}
               </p>
             </Card>
-            <Card className="p-4 bg-gradient-to-br from-purple-50 to-white border-purple-200">
+            <Card className="p-4 bg-gradient-to-br from-purple-50 to-white border-purple-200 col-span-2 md:col-span-1">
               <p className="text-xs font-bold text-purple-700 mb-1">القيمة التقديرية للمخزون</p>
               <p className="text-2xl font-black text-purple-900">{formatCurrency(feedInventory.estimatedStockValue, sym)}</p>
             </Card>
@@ -477,11 +588,33 @@ export default function ExpensesPage() {
           {/* Stock Breakdown by Feed Type */}
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
             {(['starter', 'grower', 'preLayer', 'layer'] as FeedStockType[]).map(fType => (
-              <Card key={fType} className="p-4">
-                <p className="text-xs font-bold text-slate-500 mb-1">{FEED_TYPE_LABELS[fType]}</p>
-                <p className="text-xl font-black text-slate-800">{formatNumber(feedInventory.stockByType[fType])} كغ</p>
-                <p className="text-[11px] text-slate-400 mt-1">
+              <Card key={fType} className="p-4 flex flex-col justify-between">
+                <div>
+                  <div className="flex items-start justify-between gap-2 mb-1">
+                    <p className="text-xs font-bold text-slate-500">{FEED_TYPE_LABELS[fType]}</p>
+                    <button
+                      type="button"
+                      onClick={() => openAdjustStockModal(fType)}
+                      title={`تعديل الرصيد الفعلي — ${FEED_TYPE_LABELS[fType]}`}
+                      className="p-1 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition shrink-0"
+                    >
+                      <Edit2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <p className="text-xl font-black text-slate-800">{formatNumber(feedInventory.stockByType[fType])} كغ</p>
+                  <div className="mt-2 px-2.5 py-1.5 rounded-lg bg-teal-50 border border-teal-100 flex items-center justify-between text-xs">
+                    <span className="font-bold text-teal-800">المتبقي تقديرياً:</span>
+                    <span className="font-black text-teal-900">{formatNumber(feedInventory.estimatedRemainingByType[fType])} كغ</span>
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-400 mt-2">
                   الاستهلاك اليومي: {formatNumber(feedInventory.dailyByTypeKg[fType])} كغ
+                  {feedInventory.estimatedRemainingDaysByType[fType] !== null
+                    ? ` • يكفي ~${feedInventory.estimatedRemainingDaysByType[fType]} يوم`
+                    : ''}
+                  {feedInventory.unloggedDaysByType[fType] > 0
+                    ? ` (منذ ${feedInventory.unloggedDaysByType[fType]} يوم)`
+                    : ''}
                 </p>
               </Card>
             ))}
@@ -499,21 +632,18 @@ export default function ExpensesPage() {
               </button>
             )}
             <button
-              onClick={() => {
-                setFeedForm({
-                  date: todayISO(),
-                  movementType: 'consumption',
-                  feedType: 'layer',
-                  quantityKg: feedInventory.dailyFlockConsumptionKg || 5,
-                  cost: 0,
-                  notes: '',
-                });
-                setShowFeedModal(true);
-              }}
+              onClick={openCreateFeedModal}
               className="flex items-center gap-2 px-5 py-2.5 bg-blue-600 text-white rounded-xl font-bold hover:bg-blue-700 transition shadow-sm"
             >
               <Plus className="w-5 h-5" />
               إضافة حركة علف (شراء / استهلاك / جرد)
+            </button>
+            <button
+              onClick={() => openAdjustStockModal('layer')}
+              className="flex items-center gap-2 px-5 py-2.5 bg-slate-800 text-white rounded-xl font-bold hover:bg-slate-900 transition shadow-sm"
+            >
+              <Edit2 className="w-4 h-4" />
+              تعديل / تسوية الرصيد الفعلي
             </button>
           </div>
 
@@ -526,15 +656,16 @@ export default function ExpensesPage() {
                   <th>نوع الحركة</th>
                   <th>نوع العلف</th>
                   <th>الكمية (كغ)</th>
+                  <th>المتبقي بعد الحركة</th>
                   <th>التكلفة</th>
                   <th>ملاحظات</th>
-                  <th className="text-center">حذف</th>
+                  <th className="text-center">إجراءات</th>
                 </tr>
               </thead>
               <tbody>
                 {feedMovements.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="text-center py-6 text-slate-400">لا توجد حركات علف مسجلة بعد</td>
+                    <td colSpan={8} className="text-center py-6 text-slate-400">لا توجد حركات علف مسجلة بعد</td>
                   </tr>
                 ) : (
                   feedMovements.map(m => (
@@ -546,19 +677,47 @@ export default function ExpensesPage() {
                         </Badge>
                       </td>
                       <td>{FEED_TYPE_LABELS[m.feedType] || m.feedType}</td>
-                      <td className={cn('font-bold', m.movementType === 'purchase' ? 'text-emerald-600' : m.movementType === 'consumption' ? 'text-red-600' : 'text-blue-600')}>
-                        {m.movementType === 'purchase' ? '+' : m.movementType === 'consumption' ? '-' : ''}{m.quantityKg} كغ
+                      <td
+                        className={cn(
+                          'font-bold',
+                          m.movementType === 'purchase'
+                            ? 'text-emerald-600'
+                            : m.movementType === 'consumption'
+                              ? 'text-red-600'
+                              : m.quantityKg >= 0
+                                ? 'text-blue-600'
+                                : 'text-amber-600'
+                        )}
+                      >
+                        {m.movementType === 'purchase'
+                          ? '+'
+                          : m.movementType === 'consumption'
+                            ? '-'
+                            : m.quantityKg > 0
+                              ? '+'
+                              : ''}
+                        {m.quantityKg} كغ
                       </td>
+                      <td className="font-bold text-teal-700">{formatNumber(runningBalanceMap.get(m) ?? 0)} كغ</td>
                       <td>{m.cost > 0 ? formatCurrency(m.cost, sym) : '—'}</td>
                       <td className="text-xs text-slate-500">{m.notes || '—'}</td>
                       <td className="text-center">
-                        <button
-                          onClick={() => setDeleteFeedId(m.id!)}
-                          title="حذف الحركة"
-                          className="p-1.5 text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        <div className="flex items-center justify-center gap-1">
+                          <button
+                            onClick={() => openEditFeedModal(m)}
+                            title="تعديل الحركة"
+                            className="p-1.5 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition"
+                          >
+                            <Edit2 className="w-4 h-4" />
+                          </button>
+                          <button
+                            onClick={() => setDeleteFeedId(m.id!)}
+                            title="حذف الحركة"
+                            className="p-1.5 text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -567,8 +726,17 @@ export default function ExpensesPage() {
             </table>
           </Card>
 
-          {/* Add Feed Movement Modal */}
-          <Modal isOpen={showFeedModal} onClose={() => setShowFeedModal(false)} title="إضافة حركة علف" size="md">
+          {/* Add / Edit Feed Movement Modal */}
+          <Modal
+            isOpen={showFeedModal}
+            onClose={() => {
+              setShowFeedModal(false);
+              setEditingFeedId(null);
+              setFeedFormError('');
+            }}
+            title={editingFeedId ? 'تعديل حركة العلف' : 'إضافة حركة علف'}
+            size="md"
+          >
             <div className="grid grid-cols-2 gap-4">
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">التاريخ</label>
@@ -588,27 +756,154 @@ export default function ExpensesPage() {
               </div>
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">الكمية (كغ)</label>
-                <input type="number" step="0.5" value={feedForm.quantityKg} onChange={e => setFeedForm(p => ({ ...p, quantityKg: +e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-bold" />
+                <input
+                  type="number"
+                  step="0.5"
+                  min={feedForm.movementType === 'adjustment' ? undefined : 0}
+                  value={feedForm.quantityKg}
+                  onChange={e => setFeedForm(p => ({ ...p, quantityKg: +e.target.value }))}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-bold"
+                />
+                {feedForm.movementType === 'adjustment' && (
+                  <p className="text-[11px] text-slate-500 mt-1">أدخل (+) للزيادة أو (-) للنقصان</p>
+                )}
               </div>
               {feedForm.movementType === 'purchase' && (
                 <div className="col-span-2">
                   <label className="block text-sm font-medium text-slate-700 mb-1">التكلفة ({sym}) — اختياري</label>
-                  <input type="number" step="0.5" value={feedForm.cost} onChange={e => setFeedForm(p => ({ ...p, cost: +e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+                  <input type="number" step="0.5" min={0} value={feedForm.cost} onChange={e => setFeedForm(p => ({ ...p, cost: +e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
                 </div>
               )}
               <div className="col-span-2">
                 <label className="block text-sm font-medium text-slate-700 mb-1">ملاحظات</label>
                 <input type="text" value={feedForm.notes} onChange={e => setFeedForm(p => ({ ...p, notes: e.target.value }))} placeholder="اختياري..." className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
               </div>
+              {feedFormError && (
+                <div className="col-span-2 p-2.5 bg-red-50 border border-red-200 text-red-700 rounded-lg text-xs font-medium">
+                  {feedFormError}
+                </div>
+              )}
             </div>
             <div className="flex gap-3 pt-4">
-              <button onClick={() => setShowFeedModal(false)} className="flex-1 py-2.5 border border-slate-300 text-slate-700 rounded-xl font-bold hover:bg-slate-50 transition">
+              <button
+                onClick={() => {
+                  setShowFeedModal(false);
+                  setEditingFeedId(null);
+                  setFeedFormError('');
+                }}
+                className="flex-1 py-2.5 border border-slate-300 text-slate-700 rounded-xl font-bold hover:bg-slate-50 transition"
+              >
                 إلغاء
               </button>
               <button onClick={saveFeedMovement} className="flex-1 py-2.5 bg-blue-600 text-white rounded-xl font-bold hover:bg-blue-700 transition">
-                حفظ الحركة
+                {editingFeedId ? 'حفظ التعديلات' : 'حفظ الحركة'}
               </button>
             </div>
+          </Modal>
+
+          {/* Direct Stock Balance Adjustment Modal */}
+          <Modal
+            isOpen={showAdjustStockModal}
+            onClose={() => setShowAdjustStockModal(false)}
+            title="تعديل الرصيد الفعلي لمخزون العلف"
+            size="md"
+          >
+            {(() => {
+              const currentRegistered = feedInventory.stockByType[adjustForm.feedType] ?? 0;
+              const liveEstimated = feedInventory.estimatedRemainingByType[adjustForm.feedType] ?? 0;
+              const desiredTarget = Math.max(0, Number(adjustForm.targetKg) || 0);
+              const delta = calculateStockAdjustmentDelta(feedMovements, adjustForm.feedType, desiredTarget);
+              return (
+                <>
+                  <div className="grid grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-sm font-medium text-slate-700 mb-1">نوع العلف</label>
+                      <select
+                        value={adjustForm.feedType}
+                        onChange={e => {
+                          const nextType = e.target.value as FeedStockType;
+                          const nextCurrent = feedInventory.stockByType[nextType] ?? 0;
+                          setAdjustForm(p => ({ ...p, feedType: nextType, targetKg: nextCurrent }));
+                        }}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                      >
+                        {Object.entries(FEED_TYPE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-700 mb-1">تاريخ الجرد / التعديل</label>
+                      <input
+                        type="date"
+                        value={adjustForm.date}
+                        onChange={e => setAdjustForm(p => ({ ...p, date: e.target.value }))}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                      />
+                    </div>
+                    <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex flex-col justify-between text-xs">
+                      <span className="text-slate-500 font-medium">الرصيد المسجل حالياً</span>
+                      <span className="text-base font-black text-slate-900 mt-0.5">{formatNumber(currentRegistered)} كغ</span>
+                    </div>
+                    <div className="p-3 bg-teal-50 border border-teal-200 rounded-xl flex flex-col justify-between text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-teal-700 font-medium">المتبقي التقديري</span>
+                        {liveEstimated !== currentRegistered && (
+                          <button
+                            type="button"
+                            onClick={() => setAdjustForm(p => ({ ...p, targetKg: liveEstimated }))}
+                            className="text-[11px] font-bold text-teal-700 underline hover:text-teal-900"
+                          >
+                            اعتماده
+                          </button>
+                        )}
+                      </div>
+                      <span className="text-base font-black text-teal-900 mt-0.5">{formatNumber(liveEstimated)} كغ</span>
+                    </div>
+                    <div className="col-span-2">
+                      <label className="block text-sm font-medium text-slate-700 mb-1">الرصيد الفعلي الجديد (كغ)</label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        min={0}
+                        value={adjustForm.targetKg}
+                        onChange={e => setAdjustForm(p => ({ ...p, targetKg: +e.target.value }))}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-base font-black text-blue-700"
+                      />
+                    </div>
+                    <div className="col-span-2 p-3 rounded-xl border text-xs font-bold flex items-center justify-between bg-blue-50/70 border-blue-200 text-blue-900">
+                      <span>التعديل التلقائي الذي سيُسجل في السجل:</span>
+                      <span className={delta > 0 ? 'text-emerald-700' : delta < 0 ? 'text-red-700' : 'text-slate-500'}>
+                        {delta > 0 ? `+${delta} كغ (زيادة)` : delta < 0 ? `${delta} كغ (نقصان)` : 'لا يوجد فرق (0 كغ)'}
+                      </span>
+                    </div>
+                    <div className="col-span-2">
+                      <label className="block text-sm font-medium text-slate-700 mb-1">سبب التعديل / ملاحظات</label>
+                      <input
+                        type="text"
+                        value={adjustForm.notes}
+                        onChange={e => setAdjustForm(p => ({ ...p, notes: e.target.value }))}
+                        placeholder="مثال: جرد فعلي للأكياس المتبقية بالمخزن"
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex gap-3 pt-4">
+                    <button
+                      onClick={() => setShowAdjustStockModal(false)}
+                      className="flex-1 py-2.5 border border-slate-300 text-slate-700 rounded-xl font-bold hover:bg-slate-50 transition"
+                    >
+                      إلغاء
+                    </button>
+                    <button
+                      onClick={saveStockAdjustment}
+                      disabled={delta === 0}
+                      className="flex-1 py-2.5 bg-slate-900 disabled:opacity-50 text-white rounded-xl font-bold hover:bg-slate-800 transition"
+                    >
+                      اعتماد الرصيد الجديد
+                    </button>
+                  </div>
+                </>
+              );
+            })()}
           </Modal>
 
           <ConfirmDialog
