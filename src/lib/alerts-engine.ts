@@ -74,12 +74,19 @@ export async function computeFarmAlerts(): Promise<SmartAlert[]> {
         });
       }
       if (day >= 21) {
+        const overdue = day - 21;
         alerts.push({
           id: `inc-hatch-${b.id}`,
-          type: 'success',
+          type: overdue > 0 ? 'danger' : 'success',
           category: 'incubator',
-          title: `موعد الفقس — ${b.batchCode}`,
-          message: `اليوم ${day}: يرجى عد الكتاكيت وتسجيل نتائج الفقس في الدفعة.`,
+          title:
+            overdue > 0
+              ? `تجاوز موعد الفقس (+${overdue} ${overdue === 1 ? 'يوم' : 'أيام'}) — ${b.batchCode}`
+              : `موعد الفقس — ${b.batchCode}`,
+          message:
+            overdue > 0
+              ? `مرت ${day} يوماً على وضع ${b.eggCount} بيضة: يرجى تسجيل عدد الكتاكيت التي خرجت ونسبة الفقس وإضافتها للقطيع العام.`
+              : `اليوم ${day}: يرجى عد الكتاكيت وتسجيل نتائج الفقس في الدفعة.`,
           href: `/incubator/${b.id}`,
         });
       }
@@ -88,9 +95,26 @@ export async function computeFarmAlerts(): Promise<SmartAlert[]> {
         id: `inc-transfer-${b.id}`,
         type: 'info',
         category: 'incubator',
-        title: `تحويل ${b.batchCode} إلى التربية`,
-        message: `${b.hatchedChicks || 0} كتكوت فقس وبانتظار النقل إلى قسم التربية.`,
+        title: `تحويل ${b.batchCode} للقطيع العام والتربية`,
+        message: `${b.hatchedChicks || 0} كتكوت فقس وبانتظار الإضافة إلى القطيع العام وقسم التربية.`,
         href: `/incubator/${b.id}`,
+      });
+    }
+
+    if (
+      (b.status === 'hatched' || b.status === 'transferred') &&
+      (b.hatchedChicks || 0) > 0 &&
+      !flockGroups.some(
+        g => g.name.includes(b.batchCode) || (g.notes || '').includes(b.batchCode)
+      )
+    ) {
+      alerts.push({
+        id: `inc-flock-sync-${b.id}`,
+        type: 'warning',
+        category: 'incubator',
+        title: `كتاكيت ${b.batchCode} غير مضافة للقطيع العام`,
+        message: `تم تسجيل خروج ${b.hatchedChicks} كتكوت، لكن لم يتم إدراجها بعد ضمن مجموعات القطيع العام.`,
+        href: '/incubator',
       });
     }
   }
