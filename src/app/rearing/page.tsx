@@ -273,7 +273,7 @@ export default function RearingListPage() {
                         <div className="flex justify-between">
                           <span>⏳ العمر الحالي</span>
                           <span className="font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-md border border-blue-100">
-                            {week} أسبوع
+                            {week === 0 ? '0 أسبوع (أقل من 7 أيام)' : `${week} أسبوع`}
                             {batch.status !== 'transferred' && daysLeftTo21 > 0 && (
                               <span className="text-[10px] font-medium text-blue-600 mr-1">
                                 (متبقي {daysLeftTo21} يوم للأسبوع 21)
@@ -398,7 +398,7 @@ export default function RearingListPage() {
             </div>
             <div>
               <label className="block text-sm font-medium text-slate-700 mb-1">العمر بالأسابيع (أسبوع)</label>
-              <input type="number" min="1" max="50" value={form.currentAgeWeeks} onChange={e => setForm(p => ({ ...p, currentAgeWeeks: +e.target.value }))} className="w-full px-3 py-2 border border-blue-300 rounded-lg text-sm bg-blue-50/40 font-bold text-blue-700" placeholder="مثال: 5 أسابيع" />
+              <input type="number" min="0" max="50" value={form.currentAgeWeeks} onChange={e => setForm(p => ({ ...p, currentAgeWeeks: +e.target.value }))} className="w-full px-3 py-2 border border-blue-300 rounded-lg text-sm bg-blue-50/40 font-bold text-blue-700" placeholder="مثال: 0 أو 5 أسابيع" />
             </div>
           </div>
           <div>

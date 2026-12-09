@@ -150,40 +150,51 @@ export function todayISO(): string {
   return new Date().toISOString().split('T')[0];
 }
 
+function computeElapsedDaysSinceRef(
+  referenceDate?: string | Date | null,
+  fallbackStartDate?: string
+): number | null {
+  const refRaw = referenceDate || fallbackStartDate;
+  if (!refRaw) return null;
+  const refStr =
+    refRaw instanceof Date ? refRaw.toISOString().slice(0, 10) : String(refRaw).slice(0, 10);
+  const refTime = new Date(refStr + 'T00:00:00Z').getTime();
+  const todayTime = new Date(todayISO() + 'T00:00:00Z').getTime();
+  if (isNaN(refTime) || isNaN(todayTime)) return null;
+  return Math.max(0, Math.floor((todayTime - refTime) / (1000 * 60 * 60 * 24)));
+}
+
 /**
  * حساب أسبوع التربية الحالي أو العمر بالأسابيع
  */
 export function getRearingWeek(startDate: string, explicitAgeWeeks?: number): number {
-  if (typeof explicitAgeWeeks === 'number' && explicitAgeWeeks > 0) {
+  if (typeof explicitAgeWeeks === 'number' && Number.isFinite(explicitAgeWeeks) && explicitAgeWeeks >= 0) {
     return explicitAgeWeeks;
   }
+  const diffDays = computeElapsedDaysSinceRef(startDate);
+  if (diffDays !== null) return Math.floor(diffDays / 7);
   const days = daysBetween(startDate, todayISO());
-  return Math.max(1, Math.ceil(days / 7));
+  return Math.max(0, Math.floor(days / 7));
 }
 
 /**
- * حساب العمر الحالي بالأسابيع بشكل ديناميكي يتقدم تلقائياً مع مرور الأيام
+ * حساب العمر الحالي بالأسابيع بشكل ديناميكي يتقدم تلقائياً مع مرور الأيام (يدعم العمر الابتدائي 0)
  */
 export function getDynamicAgeWeeks(
   baseAgeWeeks?: number | null,
   referenceDate?: string | Date | null,
   fallbackStartDate?: string
 ): number {
-  if (typeof baseAgeWeeks === 'number' && baseAgeWeeks > 0) {
-    const refRaw = referenceDate || fallbackStartDate;
-    if (!refRaw) return baseAgeWeeks;
-    const refStr = refRaw instanceof Date ? refRaw.toISOString().slice(0, 10) : String(refRaw).slice(0, 10);
-    const refTime = new Date(refStr + 'T00:00:00Z').getTime();
-    const todayTime = new Date(todayISO() + 'T00:00:00Z').getTime();
-    if (isNaN(refTime) || isNaN(todayTime)) return baseAgeWeeks;
-    const diffDays = Math.max(0, Math.floor((todayTime - refTime) / (1000 * 60 * 60 * 24)));
+  if (typeof baseAgeWeeks === 'number' && Number.isFinite(baseAgeWeeks) && baseAgeWeeks >= 0) {
+    const diffDays = computeElapsedDaysSinceRef(referenceDate, fallbackStartDate);
+    if (diffDays === null) return baseAgeWeeks;
     return baseAgeWeeks + Math.floor(diffDays / 7);
   }
   return fallbackStartDate ? getRearingWeek(fallbackStartDate) : 1;
 }
 
 /**
- * حساب الأيام المتبقية للوصول إلى أسبوع مستهدف (مثل الأسبوع 21)
+ * حساب الأيام المتبقية للوصول إلى أسبوع مستهدف (مثل الأسبوع 21) مع دعم العمر الابتدائي 0
  */
 export function getDaysUntilWeek(
   targetWeek: number,
@@ -191,15 +202,10 @@ export function getDaysUntilWeek(
   referenceDate?: string | Date | null,
   fallbackStartDate?: string
 ): number {
-  if (typeof baseAgeWeeks === 'number' && baseAgeWeeks > 0) {
-    const refRaw = referenceDate || fallbackStartDate;
+  if (typeof baseAgeWeeks === 'number' && Number.isFinite(baseAgeWeeks) && baseAgeWeeks >= 0) {
     const totalDaysNeeded = Math.max(0, (targetWeek - baseAgeWeeks) * 7);
-    if (!refRaw) return totalDaysNeeded;
-    const refStr = refRaw instanceof Date ? refRaw.toISOString().slice(0, 10) : String(refRaw).slice(0, 10);
-    const refTime = new Date(refStr + 'T00:00:00Z').getTime();
-    const todayTime = new Date(todayISO() + 'T00:00:00Z').getTime();
-    if (isNaN(refTime) || isNaN(todayTime)) return totalDaysNeeded;
-    const diffDays = Math.max(0, Math.floor((todayTime - refTime) / (1000 * 60 * 60 * 24)));
+    const diffDays = computeElapsedDaysSinceRef(referenceDate, fallbackStartDate);
+    if (diffDays === null) return totalDaysNeeded;
     return Math.max(0, totalDaysNeeded - diffDays);
   }
   if (!fallbackStartDate) return targetWeek * 7;

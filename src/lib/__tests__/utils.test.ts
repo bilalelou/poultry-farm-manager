@@ -54,6 +54,33 @@ describe('utils — العمر الديناميكي والوقت والمراح�
       expect(getDaysUntilWeek(21, 18, '2026-11-27')).toBe(0);
     });
 
+    it('يحسب العمر الابتدائي 0 (كتاكيت حديثة الفقس) ويتقدم أسبوعياً بدقة في /flock و/rearing', () => {
+      vi.stubGlobal('window', {});
+      vi.useFakeTimers();
+
+      // يوم الفقس 2026-12-09 (عمر 0 أسبوع، متبقي 147 يوماً للأسبوع 21)
+      vi.setSystemTime(new Date('2026-12-09T10:00:00Z'));
+      expect(getDynamicAgeWeeks(0, '2026-12-09')).toBe(0);
+      expect(getDynamicAgeWeeks(0, '2026-12-09', '2026-12-09')).toBe(0);
+      expect(getDaysUntilWeek(21, 0, '2026-12-09')).toBe(147);
+      expect(getRearingWeek('2026-12-09', 0)).toBe(0);
+
+      // بعد 6 أيام (2026-12-15): لا يزال 0 أسبوع والمتبقي 141 يوماً
+      vi.setSystemTime(new Date('2026-12-15T10:00:00Z'));
+      expect(getDynamicAgeWeeks(0, '2026-12-09')).toBe(0);
+      expect(getDaysUntilWeek(21, 0, '2026-12-09')).toBe(141);
+
+      // بعد 7 أيام (2026-12-16): يصبح 1 أسبوع والمتبقي 140 يوماً
+      vi.setSystemTime(new Date('2026-12-16T10:00:00Z'));
+      expect(getDynamicAgeWeeks(0, '2026-12-09')).toBe(1);
+      expect(getDaysUntilWeek(21, 0, '2026-12-09')).toBe(140);
+
+      // بعد 147 يوماً (21 أسبوعاً): يبلغ الأسبوع 21 والمتبقي 0 يوم
+      vi.setSystemTime(new Date('2027-05-05T10:00:00Z'));
+      expect(getDynamicAgeWeeks(0, '2026-12-09')).toBe(21);
+      expect(getDaysUntilWeek(21, 0, '2026-12-09')).toBe(0);
+    });
+
     it('يرجع لحساب تاريخ البداية عند غياب العمر الأساسي', () => {
       vi.stubGlobal('window', {});
       vi.useFakeTimers();

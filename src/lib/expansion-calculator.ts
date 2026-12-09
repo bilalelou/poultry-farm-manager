@@ -181,9 +181,9 @@ export function generateStrategicExpansionPlan(
   let totalPendingHens = 0;
   for (const rb of rearingBatches) {
     const effectiveAgeWeeks =
-      rb.currentAgeWeeks && rb.currentAgeWeeks > 0
+      rb.currentAgeWeeks !== undefined && rb.currentAgeWeeks !== null && rb.currentAgeWeeks >= 0
         ? rb.currentAgeWeeks
-        : Math.max(1, weeksBetween(rb.startDate, today));
+        : Math.max(0, weeksBetween(rb.startDate, today));
     const arrivalMonth = computePulletArrivalMonth(effectiveAgeWeeks);
     // الذكور تُباع بين 3 و4 أشهر (13-16 أسبوعاً)؛ إن بلغت 15 أسبوعاً أو أكثر تُباع في الشهر 1
     const weeksToMaleSale = Math.max(0, 15 - effectiveAgeWeeks);

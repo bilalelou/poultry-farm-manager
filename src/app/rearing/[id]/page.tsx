@@ -200,6 +200,9 @@ export default function RearingDetailPage({ params }: { params: Promise<{ id: st
           <div>
             <p className="text-xs text-slate-500">العمر الحالي</p>
             <p className="text-xl font-bold text-blue-700">{Math.min(liveAgeWeeks, 21)} / 21 أسبوع</p>
+            {liveAgeWeeks === 0 && (
+              <p className="text-[11px] text-slate-500">أقل من 7 أيام (الأسبوع الأول قريباً)</p>
+            )}
             {batch.status !== 'transferred' && daysToWeek21 > 0 && (
               <p className="text-[11px] text-blue-600">متبقي {daysToWeek21} يوم للنقل (أسبوع 21)</p>
             )}

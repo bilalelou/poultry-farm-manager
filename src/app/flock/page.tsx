@@ -484,12 +484,13 @@ export default function FlockPage() {
                   <span>⏳ العمر الحالي:</span>
                   {(() => {
                     const liveAge = getDynamicAgeWeeks(group.ageWeeks, group.ageReferenceDate || group.createdAt);
-                    const daysTo21 = group.category === 'pullets' && liveAge < 21
-                      ? getDaysUntilWeek(21, group.ageWeeks, group.ageReferenceDate || group.createdAt)
-                      : 0;
+                    const daysTo21 =
+                      (group.category === 'pullets' || group.category === 'chicks') && liveAge < 21
+                        ? getDaysUntilWeek(21, group.ageWeeks, group.ageReferenceDate || group.createdAt)
+                        : 0;
                     return (
                       <span className="font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-100">
-                        {liveAge} أسبوع
+                        {liveAge === 0 ? '0 أسبوع (أقل من 7 أيام)' : `${liveAge} أسبوع`}
                         {daysTo21 > 0 && (
                           <span className="text-[10px] font-medium text-blue-600 mr-1">
                             (باقي {daysTo21} يوم للأسبوع 21)
@@ -824,7 +825,7 @@ export default function FlockPage() {
               <label className="block text-sm font-medium text-slate-700 mb-1">العمر (أسبوع)</label>
               <input
                 type="number"
-                min="1"
+                min="0"
                 value={form.ageWeeks}
                 onChange={e => setForm(p => ({ ...p, ageWeeks: +e.target.value }))}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
