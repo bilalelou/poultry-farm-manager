@@ -30,11 +30,13 @@ import {
   HandCoins,
   Terminal,
   LogOut,
+  Bot,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 const NAV_ITEMS = [
   { href: '/dashboard', label: 'لوحة القيادة', icon: LayoutDashboard },
+  { href: '/chatbot', label: 'المساعد الذكي', icon: Bot },
   { href: '/flock', label: 'القطيع العام', icon: Users },
   { href: '/cooperative', label: 'تسيير التعاونية', icon: Building2 },
   { href: '/investors', label: 'المستثمرون وقيمة المشروع', icon: Briefcase },
