@@ -15,6 +15,7 @@ export interface VaccinationPreset {
   vaccineName?: string;
   vaccineType?: string;
   method?: string;
+  defaultDate?: string;
 }
 
 interface VaccinationModalProps {
@@ -40,7 +41,7 @@ function VaccinationFormBody({
   const [targetName, setTargetName] = useState(
     preset?.targetName || flockGroups[0]?.name || 'كامل القطيع'
   );
-  const [date, setDate] = useState(todayISO());
+  const [date, setDate] = useState(preset?.defaultDate || todayISO());
   const [vaccineName, setVaccineName] = useState(preset?.vaccineName || '');
   const [vaccineType, setVaccineType] = useState(preset?.vaccineType || '');
   const [method, setMethod] = useState(preset?.method || 'ماء الشرب');

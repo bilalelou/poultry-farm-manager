@@ -150,24 +150,48 @@ export async function computeFarmAlerts(): Promise<SmartAlert[]> {
       });
     }
 
-    // تذكير اللقاح المطابق للأسبوع الحالي أو الأسبوع المقبل (مع تجاهل ما تم توثيقه في vaccinationRecords)
+    // تذكير اللقاح المطابق للأسبوع الحالي أو الأسبوع المقبل (مع ربط سجلات التربية والقطيع العام وتجاهل المؤكد أو المتخطى)
+    const linkedFlock = flockGroups.find(
+      g => g.name.includes(r.batchCode) || (g.notes || '').includes(r.batchCode)
+    );
+    const linkedInc = r.incubatorBatchId
+      ? incBatches.find(inc => inc.id === r.incubatorBatchId)
+      : undefined;
+    const matchedFlockId =
+      linkedFlock?.id ??
+      (linkedInc
+        ? flockGroups.find(
+            g => g.name.includes(linkedInc.batchCode) || (g.notes || '').includes(linkedInc.batchCode)
+          )?.id
+        : undefined);
+
     const batchLogs = logs.filter(l => l.rearingBatchId === r.id);
     const batchVax = vaccinationRecords.filter(
-      v => v.rearingBatchId === r.id && v.recordType === 'vaccination' && v.status !== 'scheduled'
+      v =>
+        v.recordType === 'vaccination' &&
+        (v.status === 'completed' || v.status === 'skipped') &&
+        (v.rearingBatchId === r.id || (matchedFlockId !== undefined && v.flockGroupId === matchedFlockId))
     );
     const completedVaxWeeks = new Set<number>([
       ...batchLogs.filter(l => l.vaccinationCost > 0).map(l => l.weekNumber),
       ...batchVax.map(v => v.weekNumber).filter((w): w is number => typeof w === 'number'),
     ]);
-    const dueVax = DEFAULT_VACCINATION_SCHEDULE.find(
-      v => (v.weekNumber === week || v.weekNumber === week + 1) && !completedVaxWeeks.has(v.weekNumber)
-    );
+    const dueVax =
+      DEFAULT_VACCINATION_SCHEDULE.find(
+        v => (v.weekNumber === week || v.weekNumber === week + 1) && !completedVaxWeeks.has(v.weekNumber)
+      ) ??
+      (week <= 2
+        ? DEFAULT_VACCINATION_SCHEDULE.find(
+            v => v.weekNumber < week && !completedVaxWeeks.has(v.weekNumber)
+          )
+        : undefined);
     if (dueVax) {
+      const stageText = dueVax.stageLabel || `أسبوع ${dueVax.weekNumber}`;
       alerts.push({
         id: `rear-vax-${r.id}-w${dueVax.weekNumber}`,
         type: dueVax.weekNumber <= week ? 'warning' : 'info',
         category: 'vaccination',
-        title: `تذكير لقاح (أسبوع ${dueVax.weekNumber}) — ${r.batchCode}`,
+        title: `تذكير لقاح (${stageText}) — ${r.batchCode}`,
         message: `${dueVax.vaccineName} عبر ${dueVax.method}.`,
         href: `/rearing/${r.id}`,
       });

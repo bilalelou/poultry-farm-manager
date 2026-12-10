@@ -232,4 +232,92 @@ describe('alerts-engine — محرك التنبيهات الذكية', () => {
     expect(alerts.some((a) => a.id === 'rear-vax-10-w18')).toBe(false);
     expect(alerts.some((a) => a.id === 'vax-due-2-2026-11-28' && a.type === 'warning')).toBe(true);
   });
+
+  it('يزيل تنبيه التلقيح عن دفعة التربية عندما يُسجل الإجراء عبر مجموعة القطيع العام المرتبطة', async () => {
+    vi.stubGlobal('window', {});
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T10:00:00Z'));
+
+    mockData.dailyProduction = [
+      {
+        id: 1,
+        date: '2026-12-10',
+        activeHenCount: 10,
+        dailyMortality: 0,
+        totalEggsCollected: 5,
+        brokenEggs: 0,
+        incubatorEggs: 0,
+        personalUse: 0,
+        netSaleableEggs: 5,
+        productionRate: 50,
+      },
+    ];
+    mockData.feedMovements = [
+      { date: '2026-12-09', movementType: 'purchase', feedType: 'starter', quantityKg: 10, cost: 55 },
+      { date: '2026-12-07', movementType: 'purchase', feedType: 'layer', quantityKg: 500, cost: 2500 },
+    ];
+    mockData.incubatorBatches = [
+      {
+        id: 2,
+        batchCode: 'F2611-01',
+        startDate: '2026-11-18',
+        eggCount: 71,
+        eggSource: 'external',
+        eggCost: 220.5,
+        electricityCost: 60,
+        cleaningCost: 20,
+        hatchedChicks: 67,
+        status: 'transferred',
+        linkedRearingBatchId: 3,
+        createdAt: '2026-11-18',
+      },
+    ];
+    mockData.rearingBatches = [
+      {
+        id: 3,
+        batchCode: 'T261209-12',
+        incubatorBatchId: 2,
+        startDate: '2026-12-09',
+        initialChickCount: 67,
+        initialCostPerChick: 4.49,
+        currentHealthyCount: 67,
+        mortalityCount: 0,
+        currentAgeWeeks: 0,
+        ageReferenceDate: '2026-12-09',
+        status: 'rearing',
+        createdAt: '2026-12-09',
+      },
+    ];
+    mockData.flockGroups = [
+      {
+        id: 4,
+        name: 'كتاكيت فقاسة F2611-01',
+        category: 'chicks',
+        breed: 'بلدي خليط',
+        headCount: 67,
+        malesCount: 0,
+        femalesCount: 67,
+        ageWeeks: 0,
+        ageReferenceDate: '2026-12-09',
+        healthStatus: 'ممتازة',
+      },
+    ];
+    mockData.vaccinationRecords = [
+      {
+        id: 10,
+        date: '2026-12-09',
+        recordType: 'vaccination',
+        flockGroupId: 4,
+        targetName: 'كتاكيت فقاسة F2611-01',
+        weekNumber: 0,
+        vaccineName: 'استقبال الكتاكيت',
+        cost: 0,
+        status: 'completed',
+      },
+    ];
+
+    const alerts = await computeFarmAlerts();
+    expect(alerts.some((a) => a.id === 'rear-vax-3-w0')).toBe(false);
+    expect(alerts.some((a) => a.id === 'rear-vax-3-w1' && a.type === 'info')).toBe(true);
+  });
 });

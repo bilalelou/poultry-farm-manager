@@ -12,6 +12,10 @@ import {
   saveIncubatorHatchResult,
   syncIncubatorBatchToFlockAndRearing,
 } from '@/lib/incubator-helpers';
+import {
+  getCompletedScheduleMap,
+  resolveLinkedVaccinationTargets,
+} from '@/lib/vaccination-helpers';
 import type {
   BatchStatus,
   FlockGroup,
@@ -19,8 +23,9 @@ import type {
   IncubatorBatch,
   RearingBatch,
   Settings,
+  VaccinationRecord,
 } from '@/lib/types';
-import { BATCH_STATUS_LABELS } from '@/lib/types';
+import { BATCH_STATUS_LABELS, DEFAULT_VACCINATION_SCHEDULE } from '@/lib/types';
 import {
   formatCurrency,
   formatDate,
@@ -53,6 +58,7 @@ export default function IncubatorPage() {
   const [flockGroups, setFlockGroups] = useState<FlockGroup[]>([]);
   const [flockMovements, setFlockMovements] = useState<FlockMovement[]>([]);
   const [rearingBatches, setRearingBatches] = useState<RearingBatch[]>([]);
+  const [vaccinations, setVaccinations] = useState<VaccinationRecord[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<BatchStatus | 'all'>('all');
@@ -91,14 +97,15 @@ export default function IncubatorPage() {
   const [deleteTargetId, setDeleteTargetId] = useState<number | null>(null);
 
   const fetchSnapshot = useCallback(async () => {
-    const [s, b, fg, fm, rb] = await Promise.all([
+    const [s, b, fg, fm, rb, vax] = await Promise.all([
       getSettings(),
       db.incubatorBatches.orderBy('startDate').reverse().toArray(),
       db.flockGroups.toArray(),
       db.flockMovements.toArray(),
       db.rearingBatches.toArray(),
+      db.vaccinationRecords.toArray(),
     ]);
-    return { s, b, fg, fm, rb };
+    return { s, b, fg, fm, rb, vax };
   }, []);
 
   const applySnapshot = useCallback(
@@ -108,18 +115,21 @@ export default function IncubatorPage() {
       fg,
       fm,
       rb,
+      vax,
     }: {
       s: Settings;
       b: IncubatorBatch[];
       fg: FlockGroup[];
       fm: FlockMovement[];
       rb: RearingBatch[];
+      vax: VaccinationRecord[];
     }) => {
       setSettings(s);
       setBatches(b);
       setFlockGroups(fg);
       setFlockMovements(fm);
       setRearingBatches(rb);
+      setVaccinations(vax);
       setLoading(false);
     },
     []
@@ -737,6 +747,27 @@ export default function IncubatorPage() {
                             <span className="font-bold text-slate-800">{formatCurrency(m.costPerChick, sym)}</span>
                           </div>
                         )}
+                        {m.hasHatch && (batch.hatchedChicks ?? 0) > 0 && (() => {
+                          const linked = resolveLinkedVaccinationTargets(
+                            { incubatorBatch: batch },
+                            { incubatorBatches: batches, rearingBatches, flockGroups }
+                          );
+                          const doneMap = getCompletedScheduleMap(vaccinations, {
+                            rearingBatchId: linked.rearingBatchId,
+                            flockGroupId: linked.flockGroupId,
+                          });
+                          const doneCount = DEFAULT_VACCINATION_SCHEDULE.filter((s) =>
+                            doneMap.has(s.weekNumber)
+                          ).length;
+                          return (
+                            <div className="flex justify-between pt-1 border-t border-slate-100">
+                              <span>💉 تلقيحات التفقيسة:</span>
+                              <span className="font-bold text-blue-700">
+                                {doneCount} / {DEFAULT_VACCINATION_SCHEDULE.length} تم
+                              </span>
+                            </div>
+                          );
+                        })()}
                       </div>
 
                       {batch.notes && (

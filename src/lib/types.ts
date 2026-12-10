@@ -672,6 +672,8 @@ export const REARING_STATUS_LABELS: Record<RearingStatus, string> = {
 // جدول التحصينات المدمج
 export interface VaccinationSchedule {
   weekNumber: number;
+  dayOffset?: number;
+  stageLabel?: string;
   vaccineName: string;
   vaccineType: string;
   method: string;
@@ -679,16 +681,25 @@ export interface VaccinationSchedule {
 }
 
 export const DEFAULT_VACCINATION_SCHEDULE: VaccinationSchedule[] = [
-  { weekNumber: 1, vaccineName: 'نيوكاسل + التهاب الشعب الهوائية', vaccineType: 'حي مضعف', method: 'رش أو ماء الشرب' },
-  { weekNumber: 2, vaccineName: 'جامبورو (IBD)', vaccineType: 'حي مضعف', method: 'ماء الشرب' },
-  { weekNumber: 3, vaccineName: 'نيوكاسل (تعزيزي)', vaccineType: 'حي مضعف', method: 'ماء الشرب' },
-  { weekNumber: 4, vaccineName: 'جامبورو (تعزيزي)', vaccineType: 'حي مضعف', method: 'ماء الشرب' },
-  { weekNumber: 6, vaccineName: 'جدري الدجاج', vaccineType: 'حي', method: 'وخز الجناح' },
-  { weekNumber: 8, vaccineName: 'نيوكاسل (ثالث)', vaccineType: 'حي مضعف', method: 'ماء الشرب' },
-  { weekNumber: 10, vaccineName: 'التهاب الشعب الهوائية (تعزيزي)', vaccineType: 'حي مضعف', method: 'ماء الشرب' },
-  { weekNumber: 12, vaccineName: 'نيوكاسل + التهاب الشعب (رابع)', vaccineType: 'حي مضعف', method: 'ماء الشرب' },
-  { weekNumber: 16, vaccineName: 'نيوكاسل زيتي (ميت)', vaccineType: 'ميت', method: 'حقن عضلي' },
-  { weekNumber: 18, vaccineName: 'التهاب الشعب الهوائية (ما قبل البيض)', vaccineType: 'حي مضعف', method: 'ماء الشرب' },
+  {
+    weekNumber: 0,
+    dayOffset: 0,
+    stageLabel: 'اليوم 1 (الفقس)',
+    vaccineName: 'استقبال الكتاكيت + تحصين أولي / فيتامينات AD3E',
+    vaccineType: 'وقائي + فيتامينات',
+    method: 'ماء الشرب / تقطير',
+    notes: 'الأيام 1–5 لدعم المناعة وتجاوز صدمة الفقس والنقل',
+  },
+  { weekNumber: 1, dayOffset: 7, stageLabel: 'أسبوع 1', vaccineName: 'نيوكاسل + التهاب الشعب الهوائية', vaccineType: 'حي مضعف', method: 'رش أو ماء الشرب' },
+  { weekNumber: 2, dayOffset: 14, stageLabel: 'أسبوع 2', vaccineName: 'جامبورو (IBD)', vaccineType: 'حي مضعف', method: 'ماء الشرب' },
+  { weekNumber: 3, dayOffset: 21, stageLabel: 'أسبوع 3', vaccineName: 'نيوكاسل (تعزيزي)', vaccineType: 'حي مضعف', method: 'ماء الشرب' },
+  { weekNumber: 4, dayOffset: 28, stageLabel: 'أسبوع 4', vaccineName: 'جامبورو (تعزيزي)', vaccineType: 'حي مضعف', method: 'ماء الشرب' },
+  { weekNumber: 6, dayOffset: 42, stageLabel: 'أسبوع 6', vaccineName: 'جدري الدجاج', vaccineType: 'حي', method: 'وخز الجناح' },
+  { weekNumber: 8, dayOffset: 56, stageLabel: 'أسبوع 8', vaccineName: 'نيوكاسل (ثالث)', vaccineType: 'حي مضعف', method: 'ماء الشرب' },
+  { weekNumber: 10, dayOffset: 70, stageLabel: 'أسبوع 10', vaccineName: 'التهاب الشعب الهوائية (تعزيزي)', vaccineType: 'حي مضعف', method: 'ماء الشرب' },
+  { weekNumber: 12, dayOffset: 84, stageLabel: 'أسبوع 12', vaccineName: 'نيوكاسل + التهاب الشعب (رابع)', vaccineType: 'حي مضعف', method: 'ماء الشرب' },
+  { weekNumber: 16, dayOffset: 112, stageLabel: 'أسبوع 16', vaccineName: 'نيوكاسل زيتي (ميت)', vaccineType: 'ميت', method: 'حقن عضلي' },
+  { weekNumber: 18, dayOffset: 126, stageLabel: 'أسبوع 18', vaccineName: 'التهاب الشعب الهوائية (ما قبل البيض)', vaccineType: 'حي مضعف', method: 'ماء الشرب' },
 ];
 
 // الفرضيات القياسية لمعايير الفقاسة

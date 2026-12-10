@@ -1,5 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Expense, VaccinationRecord } from '../types';
+import type {
+  Expense,
+  FlockGroup,
+  IncubatorBatch,
+  RearingBatch,
+  VaccinationRecord,
+} from '../types';
+import { DEFAULT_VACCINATION_SCHEDULE } from '../types';
 
 const mockStore = {
   vaccinations: [] as VaccinationRecord[],
@@ -13,6 +20,12 @@ vi.mock('../db', () => ({
         const id = mockStore.vaccinations.length + 1;
         mockStore.vaccinations.push({ ...item, id });
         return id;
+      }),
+      update: vi.fn(async (id: number, patch: Partial<VaccinationRecord>) => {
+        const idx = mockStore.vaccinations.findIndex(v => v.id === id);
+        if (idx >= 0) {
+          mockStore.vaccinations[idx] = { ...mockStore.vaccinations[idx], ...patch };
+        }
       }),
       delete: vi.fn(async (id: number) => {
         mockStore.vaccinations = mockStore.vaccinations.filter(v => v.id !== id);
@@ -29,9 +42,13 @@ vi.mock('../db', () => ({
 }));
 
 import {
+  buildVaccinationScheduleView,
   deleteVaccinationRecord,
   getCompletedScheduleMap,
+  markScheduleMilestoneStatus,
   recordVaccinationOrTreatment,
+  resolveLinkedVaccinationTargets,
+  updateVaccinationRecordEntry,
 } from '../vaccination-helpers';
 
 describe('vaccination-helpers — نظام التلقيحات والعلاجات', () => {
@@ -138,5 +155,105 @@ describe('vaccination-helpers — نظام التلقيحات والعلاجات
 
     await deleteVaccinationRecord(id2);
     expect(mockStore.vaccinations).toHaveLength(1);
+  });
+
+  it('يربط التفقيسة بدفعة التربية ومجموعة القطيع العام من أي نقطة دخول', () => {
+    const inc: IncubatorBatch = {
+      id: 2,
+      batchCode: 'F2611-01',
+      startDate: '2026-11-18',
+      eggCount: 71,
+      eggSource: 'external',
+      eggCost: 220.5,
+      electricityCost: 60,
+      cleaningCost: 20,
+      hatchedChicks: 67,
+      status: 'transferred',
+      linkedRearingBatchId: 3,
+      createdAt: '2026-11-18',
+    };
+    const rear: RearingBatch = {
+      id: 3,
+      batchCode: 'T261209-12',
+      incubatorBatchId: 2,
+      startDate: '2026-12-09',
+      initialChickCount: 67,
+      initialCostPerChick: 4.49,
+      currentHealthyCount: 67,
+      currentAgeWeeks: 0,
+      ageReferenceDate: '2026-12-09',
+      status: 'rearing',
+      createdAt: '2026-12-09',
+    };
+    const flock: FlockGroup = {
+      id: 4,
+      name: 'كتاكيت فقاسة F2611-01',
+      category: 'chicks',
+      breed: 'بلدي خليط',
+      headCount: 67,
+      malesCount: 0,
+      femalesCount: 67,
+      ageWeeks: 0,
+      ageReferenceDate: '2026-12-09',
+      notes: 'ناتجة عن دفعة الفقاسة F2611-01',
+      healthStatus: 'ممتازة',
+    };
+
+    const fromInc = resolveLinkedVaccinationTargets(
+      { incubatorBatch: inc },
+      { incubatorBatches: [inc], rearingBatches: [rear], flockGroups: [flock] }
+    );
+    expect(fromInc.rearingBatchId).toBe(3);
+    expect(fromInc.flockGroupId).toBe(4);
+    expect(fromInc.anchorDate).toBe('2026-12-09');
+
+    const fromFlock = resolveLinkedVaccinationTargets(
+      { flockGroup: flock },
+      { incubatorBatches: [inc], rearingBatches: [rear], flockGroups: [flock] }
+    );
+    expect(fromFlock.rearingBatchId).toBe(3);
+    expect(fromFlock.incubatorBatch?.batchCode).toBe('F2611-01');
+  });
+
+  it('يبني جدول التلقيحات بالتواريخ المجدولة ويدعم تأكيد «تم» وتعديل التاريخ والتخطي', async () => {
+    const idDay1 = await markScheduleMilestoneStatus({
+      item: DEFAULT_VACCINATION_SCHEDULE[0], // أسبوع 0 (اليوم 1)
+      status: 'completed',
+      date: '2026-12-09',
+      flockGroupId: 4,
+      rearingBatchId: 3,
+      targetName: 'كتاكيت فقاسة F2611-01',
+      cost: 320,
+    });
+
+    await markScheduleMilestoneStatus({
+      item: DEFAULT_VACCINATION_SCHEDULE[1], // أسبوع 1
+      status: 'skipped',
+      date: '2026-12-10',
+      flockGroupId: 4,
+      rearingBatchId: 3,
+      targetName: 'كتاكيت فقاسة F2611-01',
+    });
+
+    await updateVaccinationRecordEntry(idDay1, { date: '2026-12-10' });
+
+    const view = buildVaccinationScheduleView(mockStore.vaccinations, {
+      rearingBatchId: 3,
+      flockGroupId: 4,
+      anchorDate: '2026-12-09',
+      liveAgeWeeks: 0,
+      today: '2026-12-10',
+    });
+
+    expect(view.total).toBe(11);
+    expect(view.completedCount).toBe(1);
+    expect(view.skippedCount).toBe(1);
+    expect(view.rows[0].scheduledDate).toBe('2026-12-09');
+    expect(view.rows[0].state).toBe('completed');
+    expect(view.rows[0].record?.date).toBe('2026-12-10');
+    expect(view.rows[1].scheduledDate).toBe('2026-12-16');
+    expect(view.rows[1].state).toBe('skipped');
+    expect(view.rows[2].scheduledDate).toBe('2026-12-23');
+    expect(view.rows[2].state).toBe('scheduled');
   });
 });

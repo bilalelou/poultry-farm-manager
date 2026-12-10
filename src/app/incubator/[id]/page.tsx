@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import AppShell from '@/components/AppShell';
 import { Card, Badge, Modal, LoadingSpinner, ConfirmDialog } from '@/components/ui';
+import VaccinationScheduleCard from '@/components/VaccinationScheduleCard';
 import { db, getSettings } from '@/lib/db';
 import {
   clampPercent,
@@ -13,6 +14,7 @@ import {
   saveIncubatorHatchResult,
   syncIncubatorBatchToFlockAndRearing,
 } from '@/lib/incubator-helpers';
+import { resolveLinkedVaccinationTargets } from '@/lib/vaccination-helpers';
 import type {
   BatchStatus,
   FlockGroup,
@@ -20,6 +22,7 @@ import type {
   IncubatorBatch,
   RearingBatch,
   Settings,
+  VaccinationRecord,
 } from '@/lib/types';
 import { BATCH_STATUS_LABELS, INCUBATOR_STANDARDS } from '@/lib/types';
 import { formatCurrency, formatDate, formatPercent, cn } from '@/lib/utils';
@@ -45,6 +48,7 @@ export default function IncubatorDetailPage({ params }: { params: Promise<{ id: 
   const [flockGroups, setFlockGroups] = useState<FlockGroup[]>([]);
   const [flockMovements, setFlockMovements] = useState<FlockMovement[]>([]);
   const [rearingBatches, setRearingBatches] = useState<RearingBatch[]>([]);
+  const [vaccinations, setVaccinations] = useState<VaccinationRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [savingAction, setSavingAction] = useState(false);
@@ -80,14 +84,15 @@ export default function IncubatorDetailPage({ params }: { params: Promise<{ id: 
   });
 
   const fetchSnapshot = useCallback(async () => {
-    const [s, b, fg, fm, rb] = await Promise.all([
+    const [s, b, fg, fm, rb, vax] = await Promise.all([
       getSettings(),
       db.incubatorBatches.get(id),
       db.flockGroups.toArray(),
       db.flockMovements.toArray(),
       db.rearingBatches.toArray(),
+      db.vaccinationRecords.toArray(),
     ]);
-    return { s, b, fg, fm, rb };
+    return { s, b, fg, fm, rb, vax };
   }, [id]);
 
   const applySnapshot = useCallback(
@@ -97,17 +102,20 @@ export default function IncubatorDetailPage({ params }: { params: Promise<{ id: 
       fg,
       fm,
       rb,
+      vax,
     }: {
       s: Settings;
       b?: IncubatorBatch;
       fg: FlockGroup[];
       fm: FlockMovement[];
       rb: RearingBatch[];
+      vax: VaccinationRecord[];
     }) => {
       setSettings(s);
       setFlockGroups(fg);
       setFlockMovements(fm);
       setRearingBatches(rb);
+      setVaccinations(vax);
       if (b) {
         setBatch(b);
         setCandlingForm({ fertilizedCount: b.fertilizedCount ?? 0 });
@@ -681,6 +689,35 @@ export default function IncubatorDetailPage({ params }: { params: Promise<{ id: 
           </div>
         )}
       </Card>
+
+      {/* Unified Chick Vaccination Schedule for this Hatch */}
+      {m.hasHatch && (batch.hatchedChicks ?? 0) > 0 && (() => {
+        const linked = resolveLinkedVaccinationTargets(
+          { incubatorBatch: batch },
+          {
+            incubatorBatches: [batch],
+            rearingBatches,
+            flockGroups,
+          }
+        );
+        return (
+          <VaccinationScheduleCard
+            title={`جدول تلقيحات كتاكيت التفقيسة ${batch.batchCode}`}
+            subtitle="جدول التحصينات من اليوم الأول للفقس إلى الأسبوع 18 بالتاريخ المجدول وحالة التنفيذ، مربوط مباشرة بالتربية والقطيع العام"
+            targetName={linked.displayTargetName}
+            anchorDate={linked.anchorDate}
+            liveAgeWeeks={linked.liveAgeWeeks}
+            rearingBatchId={linked.rearingBatchId}
+            flockGroupId={linked.flockGroupId}
+            rearingBatchCode={linked.rearingBatch?.batchCode}
+            flockGroupName={linked.flockGroup?.name}
+            incubatorBatchCode={batch.batchCode}
+            records={vaccinations}
+            currencySymbol={sym}
+            onChanged={loadData}
+          />
+        );
+      })()}
 
       {/* Transfer Button (if hatched or not yet synced to Flock/Rearing) */}
       {(batch.hatchedChicks ?? 0) > 0 && (!syncStatus.syncedToFlock || !syncStatus.syncedToRearing) && (

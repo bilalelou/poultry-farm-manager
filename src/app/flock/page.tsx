@@ -4,10 +4,28 @@ import { useState, useEffect } from 'react';
 import AppShell from '@/components/AppShell';
 import { Card, Badge, Modal, LoadingSpinner, ConfirmDialog } from '@/components/ui';
 import VaccinationModal, { type VaccinationPreset } from '@/components/VaccinationModal';
+import VaccinationScheduleCard from '@/components/VaccinationScheduleCard';
 import { db } from '@/lib/db';
-import { deleteVaccinationRecord } from '@/lib/vaccination-helpers';
-import type { FlockGroup, FlockCategory, FlockMovement, FlockMovementType, VaccinationRecord } from '@/lib/types';
-import { FLOCK_CATEGORY_LABELS, FLOCK_MOVEMENT_LABELS, VACCINATION_RECORD_TYPE_LABELS } from '@/lib/types';
+import {
+  deleteVaccinationRecord,
+  getCompletedScheduleMap,
+  resolveLinkedVaccinationTargets,
+} from '@/lib/vaccination-helpers';
+import type {
+  FlockGroup,
+  FlockCategory,
+  FlockMovement,
+  FlockMovementType,
+  IncubatorBatch,
+  RearingBatch,
+  VaccinationRecord,
+} from '@/lib/types';
+import {
+  DEFAULT_VACCINATION_SCHEDULE,
+  FLOCK_CATEGORY_LABELS,
+  FLOCK_MOVEMENT_LABELS,
+  VACCINATION_RECORD_TYPE_LABELS,
+} from '@/lib/types';
 import { cn, formatCurrency, formatDate, todayISO, getDynamicAgeWeeks, getDaysUntilWeek } from '@/lib/utils';
 import { Users, Plus, Edit2, Trash2, HeartPulse, Home, Bird, ShieldCheck, ArrowLeftRight, History, Syringe } from 'lucide-react';
 
@@ -24,6 +42,9 @@ export default function FlockPage() {
   const [groups, setGroups] = useState<FlockGroup[]>([]);
   const [movements, setMovements] = useState<FlockMovement[]>([]);
   const [vaccinations, setVaccinations] = useState<VaccinationRecord[]>([]);
+  const [rearingBatches, setRearingBatches] = useState<RearingBatch[]>([]);
+  const [incubatorBatches, setIncubatorBatches] = useState<IncubatorBatch[]>([]);
+  const [selectedHealthGroupId, setSelectedHealthGroupId] = useState<number | null>(null);
   const [vaxTypeFilter, setVaxTypeFilter] = useState<'all' | 'vaccination' | 'treatment'>('all');
   const [vaxPreset, setVaxPreset] = useState<VaccinationPreset | null>(null);
   const [deleteVaxId, setDeleteVaxId] = useState<number | null>(null);
@@ -74,14 +95,26 @@ export default function FlockPage() {
 
   async function loadData() {
     try {
-      const [data, movs, vaxs] = await Promise.all([
+      const [data, movs, vaxs, rears, incs] = await Promise.all([
         db.flockGroups.toArray(),
         db.flockMovements.toArray(),
         db.vaccinationRecords.toArray(),
+        db.rearingBatches.toArray(),
+        db.incubatorBatches.toArray(),
       ]);
       setGroups(data);
       setMovements(movs);
       setVaccinations(vaxs);
+      setRearingBatches(rears);
+      setIncubatorBatches(incs);
+      setSelectedHealthGroupId((prev) => {
+        if (prev !== null && data.some((g) => g.id === prev)) return prev;
+        const preferred =
+          data.find((g) => g.category === 'chicks') ||
+          data.find((g) => g.category === 'pullets') ||
+          data[0];
+        return preferred?.id ?? null;
+      });
     } catch (err) {
       console.error('Error loading flock groups:', err);
     } finally {
@@ -330,13 +363,24 @@ export default function FlockPage() {
         </div>
         <div className="flex flex-wrap gap-2">
           <button
-            onClick={() =>
+            onClick={() => {
+              const targetGroup =
+                groups.find((g) => g.id === selectedHealthGroupId) ||
+                groups.find((g) => g.category === 'chicks') ||
+                groups[0];
+              const linked = targetGroup
+                ? resolveLinkedVaccinationTargets(
+                    { flockGroup: targetGroup },
+                    { incubatorBatches, rearingBatches, flockGroups: groups }
+                  )
+                : null;
               setVaxPreset({
                 recordType: 'vaccination',
-                targetName: groups[0]?.name || 'كامل القطيع',
-                flockGroupId: groups[0]?.id,
-              })
-            }
+                targetName: targetGroup?.name || 'كامل القطيع',
+                flockGroupId: targetGroup?.id,
+                rearingBatchId: linked?.rearingBatchId,
+              });
+            }}
             className="flex items-center gap-2 px-4 py-2.5 bg-emerald-600 text-white rounded-xl font-bold hover:bg-emerald-700 shadow-sm transition"
           >
             <Syringe className="w-4 h-4" />
@@ -445,104 +489,135 @@ export default function FlockPage() {
 
           {/* Groups Grid */}
           <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-5">
-        {filtered.map(group => (
-          <Card key={group.id} className="p-5 flex flex-col justify-between hover:shadow-md transition">
-            <div>
-              <div className="flex items-start justify-between mb-3">
+            {filtered.map(group => (
+              <Card key={group.id} className="p-5 flex flex-col justify-between hover:shadow-md transition">
                 <div>
-                  <h3 className="font-bold text-lg text-slate-800">{group.name}</h3>
-                  <p className="text-xs text-slate-400 mt-0.5">{group.breed}</p>
-                </div>
-                <Badge color={categoryColors[group.category]}>
-                  {FLOCK_CATEGORY_LABELS[group.category]}
-                </Badge>
-              </div>
+                  <div className="flex items-start justify-between mb-3">
+                    <div>
+                      <h3 className="font-bold text-lg text-slate-800">{group.name}</h3>
+                      <p className="text-xs text-slate-400 mt-0.5">{group.breed}</p>
+                    </div>
+                    <Badge color={categoryColors[group.category]}>
+                      {FLOCK_CATEGORY_LABELS[group.category]}
+                    </Badge>
+                  </div>
 
-              {/* Counts Badge Banner */}
-              <div className="grid grid-cols-3 gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200 mb-4 text-center">
-                <div>
-                  <span className="text-[11px] text-slate-500 block">الإجمالي</span>
-                  <span className="text-lg font-black text-slate-800">{group.headCount}</span>
-                </div>
-                <div>
-                  <span className="text-[11px] text-blue-600 block">ديوك / ذكور</span>
-                  <span className="text-lg font-black text-blue-700">{group.malesCount}</span>
-                </div>
-                <div>
-                  <span className="text-[11px] text-pink-600 block">إناث</span>
-                  <span className="text-lg font-black text-pink-700">{group.femalesCount}</span>
-                </div>
-              </div>
+                  {/* Counts Badge Banner */}
+                  <div className="grid grid-cols-3 gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200 mb-4 text-center">
+                    <div>
+                      <span className="text-[11px] text-slate-500 block">الإجمالي</span>
+                      <span className="text-lg font-black text-slate-800">{group.headCount}</span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] text-blue-600 block">ديوك / ذكور</span>
+                      <span className="text-lg font-black text-blue-700">{group.malesCount}</span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] text-pink-600 block">إناث</span>
+                      <span className="text-lg font-black text-pink-700">{group.femalesCount}</span>
+                    </div>
+                  </div>
 
-              {/* Details List */}
-              <div className="space-y-2 text-sm text-slate-600 mb-4">
-                <div className="flex justify-between items-center">
-                  <span className="flex items-center gap-1.5"><Home className="w-4 h-4 text-slate-400" /> مكان التواجد:</span>
-                  <span className="font-medium text-slate-800">{group.housing || 'غير محدد'}</span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span>⏳ العمر الحالي:</span>
-                  {(() => {
-                    const liveAge = getDynamicAgeWeeks(group.ageWeeks, group.ageReferenceDate || group.createdAt);
-                    const daysTo21 =
-                      (group.category === 'pullets' || group.category === 'chicks') && liveAge < 21
-                        ? getDaysUntilWeek(21, group.ageWeeks, group.ageReferenceDate || group.createdAt)
-                        : 0;
-                    return (
-                      <span className="font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-100">
-                        {liveAge === 0 ? '0 أسبوع (أقل من 7 أيام)' : `${liveAge} أسبوع`}
-                        {daysTo21 > 0 && (
-                          <span className="text-[10px] font-medium text-blue-600 mr-1">
-                            (باقي {daysTo21} يوم للأسبوع 21)
+                  {/* Details List */}
+                  <div className="space-y-2 text-sm text-slate-600 mb-4">
+                    <div className="flex justify-between items-center">
+                      <span className="flex items-center gap-1.5"><Home className="w-4 h-4 text-slate-400" /> مكان التواجد:</span>
+                      <span className="font-medium text-slate-800">{group.housing || 'غير محدد'}</span>
+                    </div>
+                    <div className="flex justify-between items-center">
+                      <span>⏳ العمر الحالي:</span>
+                      {(() => {
+                        const liveAge = getDynamicAgeWeeks(group.ageWeeks, group.ageReferenceDate || group.createdAt);
+                        const daysTo21 =
+                          (group.category === 'pullets' || group.category === 'chicks') && liveAge < 21
+                            ? getDaysUntilWeek(21, group.ageWeeks, group.ageReferenceDate || group.createdAt)
+                            : 0;
+                        return (
+                          <span className="font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-100">
+                            {liveAge === 0 ? '0 أسبوع (أقل من 7 أيام)' : `${liveAge} أسبوع`}
+                            {daysTo21 > 0 && (
+                              <span className="text-[10px] font-medium text-blue-600 mr-1">
+                                (باقي {daysTo21} يوم للأسبوع 21)
+                              </span>
+                            )}
                           </span>
-                        )}
-                      </span>
-                    );
-                  })()}
+                        );
+                      })()}
+                    </div>
+                    <div className="flex justify-between items-center">
+                      <span className="flex items-center gap-1.5"><HeartPulse className="w-4 h-4 text-emerald-500" /> الحالة الصحية:</span>
+                      <span className="font-medium text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-100">{group.healthStatus}</span>
+                    </div>
+                    {group.notes && (
+                      <p className="text-xs text-slate-500 bg-slate-50 p-2 rounded-lg border border-slate-100 mt-2">
+                        {group.notes}
+                      </p>
+                    )}
+                    {(group.category === 'chicks' || group.category === 'pullets') && (() => {
+                      const linked = resolveLinkedVaccinationTargets(
+                        { flockGroup: group },
+                        { incubatorBatches, rearingBatches, flockGroups: groups }
+                      );
+                      const doneMap = getCompletedScheduleMap(vaccinations, {
+                        rearingBatchId: linked.rearingBatchId,
+                        flockGroupId: group.id,
+                      });
+                      const doneCount = DEFAULT_VACCINATION_SCHEDULE.filter((s) =>
+                        doneMap.has(s.weekNumber)
+                      ).length;
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedHealthGroupId(group.id!);
+                            setTab('health');
+                          }}
+                          className="w-full flex items-center justify-between px-3 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 text-xs font-bold transition mt-2"
+                        >
+                          <span className="flex items-center gap-1.5">
+                            <Syringe className="w-3.5 h-3.5 text-blue-600" />
+                            جدول التلقيحات المرتبط
+                          </span>
+                          <span>
+                            {doneCount} / {DEFAULT_VACCINATION_SCHEDULE.length} تم ←
+                          </span>
+                        </button>
+                      );
+                    })()}
+                  </div>
                 </div>
-                <div className="flex justify-between items-center">
-                  <span className="flex items-center gap-1.5"><HeartPulse className="w-4 h-4 text-emerald-500" /> الحالة الصحية:</span>
-                  <span className="font-medium text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-100">{group.healthStatus}</span>
-                </div>
-                {group.notes && (
-                  <p className="text-xs text-slate-500 bg-slate-50 p-2 rounded-lg border border-slate-100 mt-2">
-                    {group.notes}
-                  </p>
-                )}
-              </div>
-            </div>
 
-            {/* Actions */}
-            <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
-              <span className="text-xs text-slate-400">رقم التعريف #{group.id}</span>
-              <div className="flex items-center gap-1">
-                <button
-                  onClick={() => openMovementModal(group, 'transfer')}
-                  className="flex items-center gap-1 px-2 py-1 text-xs font-bold text-amber-700 bg-amber-50 hover:bg-amber-100 rounded-lg transition"
-                  title="نقل أو تسجيل حركة"
-                >
-                  <ArrowLeftRight className="w-3.5 h-3.5" />
-                  نقل
-                </button>
-                <button
-                  onClick={() => openEditModal(group)}
-                  className="p-1.5 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition"
-                  title="تعديل"
-                >
-                  <Edit2 className="w-4 h-4" />
-                </button>
-                <button
-                  onClick={() => setDeleteTargetId(group.id!)}
-                  className="p-1.5 text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition"
-                  title="حذف"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          </Card>
-        ))}
-      </div>
+                {/* Actions */}
+                <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
+                  <span className="text-xs text-slate-400">رقم التعريف #{group.id}</span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => openMovementModal(group, 'transfer')}
+                      className="flex items-center gap-1 px-2 py-1 text-xs font-bold text-amber-700 bg-amber-50 hover:bg-amber-100 rounded-lg transition"
+                      title="نقل أو تسجيل حركة"
+                    >
+                      <ArrowLeftRight className="w-3.5 h-3.5" />
+                      نقل
+                    </button>
+                    <button
+                      onClick={() => openEditModal(group)}
+                      className="p-1.5 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition"
+                      title="تعديل"
+                    >
+                      <Edit2 className="w-4 h-4" />
+                    </button>
+                    <button
+                      onClick={() => setDeleteTargetId(group.id!)}
+                      className="p-1.5 text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition"
+                      title="حذف"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              </Card>
+            ))}
+          </div>
         </>
       )}
 
@@ -642,6 +717,55 @@ export default function FlockPage() {
 
       {tab === 'health' && (
         <>
+          {/* Linked Vaccination Schedule Selector per Flock Group */}
+          {groups.length > 0 && (() => {
+            const activeGroup =
+              groups.find((g) => g.id === selectedHealthGroupId) || groups[0];
+            const linked = resolveLinkedVaccinationTargets(
+              { flockGroup: activeGroup },
+              { incubatorBatches, rearingBatches, flockGroups: groups }
+            );
+            return (
+              <div className="mb-6 space-y-3">
+                <div className="flex flex-wrap items-center gap-2 bg-white p-3 rounded-xl border border-slate-200">
+                  <span className="text-xs font-bold text-slate-600 ml-1">
+                    اختر المجموعة لعرض جدول تلقيحاتها:
+                  </span>
+                  {groups.map((g) => (
+                    <button
+                      key={g.id}
+                      type="button"
+                      onClick={() => setSelectedHealthGroupId(g.id!)}
+                      className={cn(
+                        'px-3 py-1.5 rounded-lg text-xs font-bold transition',
+                        activeGroup.id === g.id
+                          ? 'bg-blue-600 text-white shadow-sm'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      )}
+                    >
+                      {g.name} ({g.headCount})
+                    </button>
+                  ))}
+                </div>
+
+                <VaccinationScheduleCard
+                  title={`جدول التلقيحات — ${activeGroup.name}`}
+                  subtitle="اضغط «تم ✓» لتسجيل الإجراء وتاريخه ومزامنته تلقائياً مع الفقاسة ودفعة التربية"
+                  targetName={linked.displayTargetName}
+                  anchorDate={linked.anchorDate}
+                  liveAgeWeeks={linked.liveAgeWeeks}
+                  rearingBatchId={linked.rearingBatchId}
+                  flockGroupId={activeGroup.id}
+                  rearingBatchCode={linked.rearingBatch?.batchCode}
+                  flockGroupName={activeGroup.name}
+                  incubatorBatchCode={linked.incubatorBatch?.batchCode}
+                  records={vaccinations}
+                  onChanged={loadData}
+                />
+              </div>
+            );
+          })()}
+
           <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
             <div className="flex flex-wrap gap-2">
               <button
