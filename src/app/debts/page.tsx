@@ -2,8 +2,9 @@
 
 import { useState, useEffect, useMemo } from 'react';
 import AppShell from '@/components/AppShell';
-import { Card, Badge, Modal, LoadingSpinner, ConfirmDialog } from '@/components/ui';
+import { Card, Badge, Modal, LoadingSpinner, ConfirmDialog, ToastBanner } from '@/components/ui';
 import { db, getSettings } from '@/lib/db';
+import { useActionToast } from '@/lib/use-action-toast';
 import type { PayableDebt, PayablePayment, PayableCategory, PaymentStatus, Settings } from '@/lib/types';
 import { PAYABLE_CATEGORY_LABELS, COOP_PAYMENT_LABELS } from '@/lib/types';
 import { formatCurrency, formatDate, todayISO } from '@/lib/utils';
@@ -27,6 +28,7 @@ export default function DebtsPage() {
   const [showDebtModal, setShowDebtModal] = useState(false);
   const [editingDebtId, setEditingDebtId] = useState<number | null>(null);
   const [deleteDebtId, setDeleteDebtId] = useState<number | null>(null);
+  const { toast, dismissToast, runAction } = useActionToast();
   const [debtForm, setDebtForm] = useState({
     date: todayISO(),
     creditorName: '',
@@ -125,22 +127,36 @@ export default function DebtsPage() {
       notes: debtForm.notes.trim() || null,
     };
 
-    if (editingDebtId) {
-      await db.payableDebts.update(editingDebtId, payload);
-    } else {
-      await db.payableDebts.add(payload);
+    const ok = await runAction(
+      async () => {
+        if (editingDebtId) {
+          await db.payableDebts.update(editingDebtId, payload);
+        } else {
+          await db.payableDebts.add(payload);
+        }
+      },
+      {
+        successMessage: editingDebtId ? 'تم تحديث بيانات الدين' : 'تم تسجيل الدين الجديد بنجاح',
+        errorMessage: 'تعذر حفظ بيانات الدين',
+      }
+    );
+    if (ok) {
+      setShowDebtModal(false);
+      setEditingDebtId(null);
+      await loadData();
     }
-
-    setShowDebtModal(false);
-    setEditingDebtId(null);
-    loadData();
   }
 
   async function confirmDeleteDebt() {
-    if (deleteDebtId) {
-      await db.payableDebts.delete(deleteDebtId);
+    if (!deleteDebtId) return;
+    const idToDelete = deleteDebtId;
+    const ok = await runAction(
+      () => db.payableDebts.delete(idToDelete),
+      { successMessage: 'تم حذف الدين', errorMessage: 'تعذر حذف الدين' }
+    );
+    if (ok) {
       setDeleteDebtId(null);
-      loadData();
+      await loadData();
     }
   }
 
@@ -165,43 +181,57 @@ export default function DebtsPage() {
     const target = debts.find(d => d.id === payForm.debtId);
     if (!target) return;
 
-    await db.payablePayments.add({
-      debtId: payForm.debtId,
-      date: payForm.date,
-      amount: payAmt,
-      paymentMethod: payForm.paymentMethod,
-      notes: payForm.notes.trim() || null,
-    });
+    const ok = await runAction(
+      async () => {
+        await db.payablePayments.add({
+          debtId: payForm.debtId,
+          date: payForm.date,
+          amount: payAmt,
+          paymentMethod: payForm.paymentMethod,
+          notes: payForm.notes.trim() || null,
+        });
 
-    const newPaid = Math.min(target.totalAmount, Math.round((target.paidAmount + payAmt) * 100) / 100);
-    const newStatus: PaymentStatus = newPaid >= target.totalAmount - 0.01 ? 'paid' : newPaid > 0 ? 'partial' : 'unpaid';
+        const newPaid = Math.min(target.totalAmount, Math.round((target.paidAmount + payAmt) * 100) / 100);
+        const newStatus: PaymentStatus = newPaid >= target.totalAmount - 0.01 ? 'paid' : newPaid > 0 ? 'partial' : 'unpaid';
 
-    await db.payableDebts.update(target.id!, {
-      paidAmount: newPaid,
-      status: newStatus,
-    });
+        await db.payableDebts.update(target.id!, {
+          paidAmount: newPaid,
+          status: newStatus,
+        });
+      },
+      { successMessage: 'تم تسجيل الدفعة وتحديث رصيد الدين', errorMessage: 'تعذر تسجيل الدفعة' }
+    );
 
-    setShowPayModal(false);
-    loadData();
+    if (ok) {
+      setShowPayModal(false);
+      await loadData();
+    }
   }
 
   async function confirmDeletePayment() {
     if (!deletePaymentId) return;
     const p = payments.find(x => x.id === deletePaymentId);
-    if (p) {
-      const target = debts.find(d => d.id === p.debtId);
-      if (target) {
-        const newPaid = Math.max(0, Math.round((target.paidAmount - p.amount) * 100) / 100);
-        const newStatus: PaymentStatus = newPaid >= target.totalAmount - 0.01 ? 'paid' : newPaid > 0 ? 'partial' : 'unpaid';
-        await db.payableDebts.update(target.id!, {
-          paidAmount: newPaid,
-          status: newStatus,
-        });
-      }
-      await db.payablePayments.delete(deletePaymentId);
+    const ok = await runAction(
+      async () => {
+        if (p) {
+          const target = debts.find(d => d.id === p.debtId);
+          if (target) {
+            const newPaid = Math.max(0, Math.round((target.paidAmount - p.amount) * 100) / 100);
+            const newStatus: PaymentStatus = newPaid >= target.totalAmount - 0.01 ? 'paid' : newPaid > 0 ? 'partial' : 'unpaid';
+            await db.payableDebts.update(target.id!, {
+              paidAmount: newPaid,
+              status: newStatus,
+            });
+          }
+          await db.payablePayments.delete(deletePaymentId);
+        }
+      },
+      { successMessage: 'تم حذف الدفعة وإرجاع الرصيد', errorMessage: 'تعذر حذف الدفعة' }
+    );
+    if (ok) {
+      setDeletePaymentId(null);
+      await loadData();
     }
-    setDeletePaymentId(null);
-    loadData();
   }
 
   const stats = useMemo(() => {
@@ -676,6 +706,7 @@ export default function DebtsPage() {
         confirmLabel="حذف"
         confirmColor="red"
       />
+      <ToastBanner toast={toast} onClose={dismissToast} />
     </AppShell>
   );
 }

@@ -6,7 +6,7 @@ import { useRouter } from 'next/navigation';
 import AppShell from '@/components/AppShell';
 import { Card, Badge, Modal, LoadingSpinner, ConfirmDialog } from '@/components/ui';
 import VaccinationScheduleCard from '@/components/VaccinationScheduleCard';
-import { db, getSettings } from '@/lib/db';
+import { db, getSettings, extractUserErrorMessage } from '@/lib/db';
 import {
   clampPercent,
   getBatchFlockSyncStatus,
@@ -168,15 +168,23 @@ export default function IncubatorDetailPage({ params }: { params: Promise<{ id: 
 
   async function saveCandling() {
     if (!batch?.id) return;
-    const fertilityRate =
-      batch.eggCount > 0 ? clampPercent((candlingForm.fertilizedCount / batch.eggCount) * 100) : 0;
-    await db.incubatorBatches.update(batch.id, {
-      fertilizedCount: Math.max(0, Math.round(candlingForm.fertilizedCount)),
-      fertilityRate,
-    });
-    setShowCandling(false);
-    await loadData();
-    showToast('success', 'تم حفظ نتائج الفحص الضوئي بنجاح');
+    setSavingAction(true);
+    try {
+      const fertilityRate =
+        batch.eggCount > 0 ? clampPercent((candlingForm.fertilizedCount / batch.eggCount) * 100) : 0;
+      await db.incubatorBatches.update(batch.id, {
+        fertilizedCount: Math.max(0, Math.round(candlingForm.fertilizedCount)),
+        fertilityRate,
+      });
+      setShowCandling(false);
+      await loadData();
+      showToast('success', 'تم حفظ نتائج الفحص الضوئي بنجاح');
+    } catch (err) {
+      console.error(err);
+      showToast('error', extractUserErrorMessage(err, 'تعذر حفظ الفحص الضوئي'));
+    } finally {
+      setSavingAction(false);
+    }
   }
 
   async function saveHatch() {
@@ -236,34 +244,51 @@ export default function IncubatorDetailPage({ params }: { params: Promise<{ id: 
     const costPerChick =
       hatched !== undefined && hatched > 0 ? Math.round((totalCost / hatched) * 100) / 100 : undefined;
 
-    await db.incubatorBatches.update(batch.id, {
-      batchCode: editForm.batchCode,
-      startDate: editForm.startDate,
-      eggCount,
-      eggSource: editForm.eggSource,
-      eggCost: Number(editForm.eggCost),
-      electricityCost: Number(editForm.electricityCost),
-      cleaningCost: Number(editForm.cleaningCost),
-      status: editForm.status,
-      fertilizedCount: fertilized,
-      fertilityRate,
-      hatchedChicks: hatched,
-      spoiledEggs: spoiled,
-      hatchRate,
-      totalCost,
-      costPerChick,
-      notes: editForm.notes,
-    });
+    setSavingAction(true);
+    try {
+      await db.incubatorBatches.update(batch.id, {
+        batchCode: editForm.batchCode,
+        startDate: editForm.startDate,
+        eggCount,
+        eggSource: editForm.eggSource,
+        eggCost: Number(editForm.eggCost),
+        electricityCost: Number(editForm.electricityCost),
+        cleaningCost: Number(editForm.cleaningCost),
+        status: editForm.status,
+        fertilizedCount: fertilized,
+        fertilityRate,
+        hatchedChicks: hatched,
+        spoiledEggs: spoiled,
+        hatchRate,
+        totalCost,
+        costPerChick,
+        notes: editForm.notes,
+      });
 
-    setShowEdit(false);
-    await loadData();
-    showToast('success', 'تم تحديث بيانات الدفعة بنجاح');
+      setShowEdit(false);
+      await loadData();
+      showToast('success', 'تم تحديث بيانات الدفعة بنجاح');
+    } catch (err) {
+      console.error(err);
+      showToast('error', extractUserErrorMessage(err, 'تعذر تحديث بيانات الدفعة'));
+    } finally {
+      setSavingAction(false);
+    }
   }
 
   async function deleteBatch() {
     if (!batch?.id) return;
-    await db.incubatorBatches.delete(batch.id);
-    router.push('/incubator');
+    setSavingAction(true);
+    try {
+      await db.incubatorBatches.delete(batch.id);
+      router.push('/incubator');
+    } catch (err) {
+      console.error(err);
+      setShowDelete(false);
+      showToast('error', extractUserErrorMessage(err, 'تعذر حذف دفعة الفقاسة'));
+    } finally {
+      setSavingAction(false);
+    }
   }
 
   async function transferToRearingAndFlock() {

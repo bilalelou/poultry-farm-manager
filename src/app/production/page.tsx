@@ -2,8 +2,9 @@
 
 import { useState, useEffect, useMemo, useSyncExternalStore } from 'react';
 import AppShell from '@/components/AppShell';
-import { Card, Badge, Modal, LoadingSpinner, ConfirmDialog } from '@/components/ui';
+import { Card, Badge, Modal, LoadingSpinner, ConfirmDialog, ToastBanner } from '@/components/ui';
 import { db, getSettings, updateSettings } from '@/lib/db';
+import { useActionToast } from '@/lib/use-action-toast';
 import type { DailyProduction, Sale, Settings, SaleType, Customer, DebtPayment, PaymentStatus, FlockGroup } from '@/lib/types';
 import { SALE_TYPE_LABELS, PAYMENT_STATUS_LABELS, COOP_PAYMENT_LABELS } from '@/lib/types';
 import {
@@ -136,6 +137,7 @@ export default function ProductionPage() {
   const [showPriceModal, setShowPriceModal] = useState(false);
   const [editingEggPrice, setEditingEggPrice] = useState(1.5);
   const [editingTrayPrice, setEditingTrayPrice] = useState(45);
+  const { toast, dismissToast, runAction } = useActionToast();
 
   useEffect(() => { loadData(); }, []);
 
@@ -223,25 +225,32 @@ export default function ProductionPage() {
       }
 
       const oldProd = productions.find(p => p.id === editingProdId);
-      await db.dailyProduction.update(editingProdId, {
-        ...productionPayload,
-        netSaleableEggs,
-        productionRate,
-      });
+      const ok = await runAction(
+        async () => {
+          await db.dailyProduction.update(editingProdId, {
+            ...productionPayload,
+            netSaleableEggs,
+            productionRate,
+          });
 
-      const mortalityDelta = (prodForm.dailyMortality || 0) - (oldProd?.dailyMortality || 0);
-      if (mortalityDelta !== 0) {
-        await adjustFlockLayerCount(
-          mortalityDelta,
-          prodForm.date,
-          mortalityDelta > 0
-            ? 'زيادة نفوق بعد تعديل سجل الإنتاج اليومي'
-            : 'استرجاع وتصحيح عدد الدجاج بعد تعديل النفوق في الإنتاج اليومي'
-        );
+          const mortalityDelta = (prodForm.dailyMortality || 0) - (oldProd?.dailyMortality || 0);
+          if (mortalityDelta !== 0) {
+            await adjustFlockLayerCount(
+              mortalityDelta,
+              prodForm.date,
+              mortalityDelta > 0
+                ? 'زيادة نفوق بعد تعديل سجل الإنتاج اليومي'
+                : 'استرجاع وتصحيح عدد الدجاج بعد تعديل النفوق في الإنتاج اليومي'
+            );
+          }
+        },
+        { successMessage: 'تم تحديث سجل الإنتاج اليومي', errorMessage: 'تعذر تحديث سجل الإنتاج' }
+      );
+
+      if (ok) {
+        closeEditProdModal();
+        await loadData();
       }
-
-      closeEditProdModal();
-      await loadData();
       return;
     }
 
@@ -252,21 +261,29 @@ export default function ProductionPage() {
       return;
     }
 
-    await db.dailyProduction.add({
-      ...productionPayload,
-      netSaleableEggs,
-      productionRate,
-    });
-    if (prodForm.dailyMortality > 0) {
-      await adjustFlockLayerCount(prodForm.dailyMortality, prodForm.date, 'نفوق مسجل من صفحة الإنتاج اليومي');
+    const ok = await runAction(
+      async () => {
+        await db.dailyProduction.add({
+          ...productionPayload,
+          netSaleableEggs,
+          productionRate,
+        });
+        if (prodForm.dailyMortality > 0) {
+          await adjustFlockLayerCount(prodForm.dailyMortality, prodForm.date, 'نفوق مسجل من صفحة الإنتاج اليومي');
+        }
+      },
+      { successMessage: 'تم تسجيل الإنتاج اليومي بنجاح', errorMessage: 'تعذر حفظ الإنتاج اليومي' }
+    );
+    if (ok) {
+      resetQuickProdForm();
+      await loadData();
     }
-    resetQuickProdForm();
-    await loadData();
   }
 
   async function mergeDuplicateProduction() {
     if (!duplicateProdConflict?.id) return;
-    const merged = mergeDailyProductionRecords(duplicateProdConflict, {
+    const conflict = duplicateProdConflict;
+    const merged = mergeDailyProductionRecords(conflict, {
       activeHenCount: prodForm.activeHenCount,
       dailyMortality: prodForm.dailyMortality,
       totalEggsCollected: prodForm.totalEggsCollected,
@@ -276,19 +293,25 @@ export default function ProductionPage() {
       minTemp: parseOptionalTemperature(prodForm.minTemp),
       maxTemp: parseOptionalTemperature(prodForm.maxTemp),
     });
-    await db.dailyProduction.update(duplicateProdConflict.id, merged);
+    const ok = await runAction(
+      async () => {
+        await db.dailyProduction.update(conflict.id!, merged);
+        if (prodForm.dailyMortality > 0) {
+          await adjustFlockLayerCount(
+            prodForm.dailyMortality,
+            conflict.date,
+            'نفوق إضافي مدمج مع سجل الإنتاج اليومي'
+          );
+        }
+      },
+      { successMessage: 'تم دمج سجل الإنتاج بنجاح', errorMessage: 'تعذر دمج سجل الإنتاج' }
+    );
 
-    if (prodForm.dailyMortality > 0) {
-      await adjustFlockLayerCount(
-        prodForm.dailyMortality,
-        duplicateProdConflict.date,
-        'نفوق إضافي مدمج مع سجل الإنتاج اليومي'
-      );
+    if (ok) {
+      setDuplicateProdConflict(null);
+      resetQuickProdForm();
+      await loadData();
     }
-
-    setDuplicateProdConflict(null);
-    resetQuickProdForm();
-    await loadData();
   }
 
   function editDuplicateProduction() {
@@ -316,16 +339,23 @@ export default function ProductionPage() {
   }
 
   async function confirmDeleteProd() {
-    if (deleteProdId) {
-      const targetProd = productions.find(p => p.id === deleteProdId);
-      await db.dailyProduction.delete(deleteProdId);
-      if (targetProd && targetProd.dailyMortality > 0) {
-        await adjustFlockLayerCount(
-          -targetProd.dailyMortality,
-          targetProd.date,
-          'استرجاع عدد الدجاج بعد حذف سجل الإنتاج اليومي'
-        );
-      }
+    if (!deleteProdId) return;
+    const idToDelete = deleteProdId;
+    const targetProd = productions.find(p => p.id === idToDelete);
+    const ok = await runAction(
+      async () => {
+        await db.dailyProduction.delete(idToDelete);
+        if (targetProd && targetProd.dailyMortality > 0) {
+          await adjustFlockLayerCount(
+            -targetProd.dailyMortality,
+            targetProd.date,
+            'استرجاع عدد الدجاج بعد حذف سجل الإنتاج اليومي'
+          );
+        }
+      },
+      { successMessage: 'تم حذف سجل الإنتاج', errorMessage: 'تعذر حذف سجل الإنتاج' }
+    );
+    if (ok) {
       setDeleteProdId(null);
       await loadData();
     }
@@ -395,21 +425,30 @@ export default function ProductionPage() {
       notes: saleForm.notes,
     };
 
-    if (editingSaleId) {
-      await db.sales.update(editingSaleId, payload);
-    } else {
-      await db.sales.add(payload);
+    const ok = await runAction(
+      () => (editingSaleId ? db.sales.update(editingSaleId, payload) : db.sales.add(payload)),
+      {
+        successMessage: editingSaleId ? 'تم تحديث عملية البيع' : 'تم تسجيل عملية البيع بنجاح',
+        errorMessage: 'تعذر حفظ عملية البيع',
+      }
+    );
+    if (ok) {
+      setShowSaleForm(false);
+      setEditingSaleId(null);
+      await loadData();
     }
-    setShowSaleForm(false);
-    setEditingSaleId(null);
-    loadData();
   }
 
   async function confirmDeleteSale() {
-    if (deleteSaleId) {
-      await db.sales.delete(deleteSaleId);
+    if (!deleteSaleId) return;
+    const idToDelete = deleteSaleId;
+    const ok = await runAction(
+      () => db.sales.delete(idToDelete),
+      { successMessage: 'تم حذف عملية البيع', errorMessage: 'تعذر حذف عملية البيع' }
+    );
+    if (ok) {
       setDeleteSaleId(null);
-      loadData();
+      await loadData();
     }
   }
 
@@ -477,21 +516,27 @@ export default function ProductionPage() {
       ? `بيع جزئي (${eggsToDeduct} بيضة) — المتبقي بالمخزون: ${remainingStock} بيضة`
       : 'تم البيع السريع من المخزون الحالي';
 
-    await db.sales.add({
-      date: quickSellDate || todayISO(),
-      type: 'eggs',
-      quantity: qty,
-      unitType: quickSellUnitType,
-      unitPrice: Number(quickSellUnitPrice),
-      total,
-      customerId: selectedCust ? selectedCust.id : null,
-      buyerName: selectedCust ? selectedCust.name : (quickSellBuyer || 'بيع مباشر'),
-      paidAmount,
-      paymentStatus,
-      notes: saleNote,
-    });
-    setShowQuickSellModal(false);
-    await loadData();
+    const ok = await runAction(
+      () =>
+        db.sales.add({
+          date: quickSellDate || todayISO(),
+          type: 'eggs',
+          quantity: qty,
+          unitType: quickSellUnitType,
+          unitPrice: Number(quickSellUnitPrice),
+          total,
+          customerId: selectedCust ? selectedCust.id : null,
+          buyerName: selectedCust ? selectedCust.name : (quickSellBuyer || 'بيع مباشر'),
+          paidAmount,
+          paymentStatus,
+          notes: saleNote,
+        }),
+      { successMessage: 'تم تسجيل البيع وتحديث المخزون', errorMessage: 'تعذر تسجيل عملية البيع' }
+    );
+    if (ok) {
+      setShowQuickSellModal(false);
+      await loadData();
+    }
   }
 
   // --- Customers & Debts Actions ---
@@ -509,21 +554,33 @@ export default function ProductionPage() {
 
   async function saveCustomer() {
     if (!customerForm.name.trim()) return;
-    if (editingCustomerId) {
-      await db.customers.update(editingCustomerId, customerForm);
-    } else {
-      await db.customers.add(customerForm);
+    const ok = await runAction(
+      () =>
+        editingCustomerId
+          ? db.customers.update(editingCustomerId, customerForm)
+          : db.customers.add(customerForm),
+      {
+        successMessage: editingCustomerId ? 'تم تحديث بيانات الزبون' : 'تمت إضافة الزبون بنجاح',
+        errorMessage: 'تعذر حفظ بيانات الزبون',
+      }
+    );
+    if (ok) {
+      setShowCustomerModal(false);
+      setEditingCustomerId(null);
+      await loadData();
     }
-    setShowCustomerModal(false);
-    setEditingCustomerId(null);
-    loadData();
   }
 
   async function confirmDeleteCustomer() {
-    if (deleteCustomerId) {
-      await db.customers.delete(deleteCustomerId);
+    if (!deleteCustomerId) return;
+    const idToDelete = deleteCustomerId;
+    const ok = await runAction(
+      () => db.customers.delete(idToDelete),
+      { successMessage: 'تم حذف الزبون', errorMessage: 'تعذر حذف الزبون' }
+    );
+    if (ok) {
       setDeleteCustomerId(null);
-      loadData();
+      await loadData();
     }
   }
 
@@ -545,82 +602,97 @@ export default function ProductionPage() {
     const payAmt = Math.max(0, Number(payDebtForm.amount) || 0);
     if (payAmt <= 0 || !payDebtForm.customerName.trim()) return;
 
-    await db.debtPayments.add({
-      date: payDebtForm.date,
-      customerId: payDebtForm.customerId || null,
-      customerName: payDebtForm.customerName,
-      saleId: payDebtForm.saleId || null,
-      amount: payAmt,
-      paymentMethod: payDebtForm.paymentMethod,
-      notes: payDebtForm.notes || undefined,
-    });
+    const ok = await runAction(
+      async () => {
+        await db.debtPayments.add({
+          date: payDebtForm.date,
+          customerId: payDebtForm.customerId || null,
+          customerName: payDebtForm.customerName,
+          saleId: payDebtForm.saleId || null,
+          amount: payAmt,
+          paymentMethod: payDebtForm.paymentMethod,
+          notes: payDebtForm.notes || undefined,
+        });
 
-    // توزيع الدفعة على الفواتير غير الخالصة (إما فاتورة محددة أو الأقدم أولاً)
-    let remainingToApply = payAmt;
-    const targetSales = payDebtForm.saleId
-      ? sales.filter(s => s.id === payDebtForm.saleId)
-      : sales
-        .filter(s => {
-          const matchesCust = payDebtForm.customerId
-            ? s.customerId === payDebtForm.customerId
-            : (s.buyerName || '').trim() === payDebtForm.customerName.trim();
-          return matchesCust && getSaleRemainingDebt(s) > 0;
-        })
-        .sort((a, b) => a.date.localeCompare(b.date));
+        // توزيع الدفعة على الفواتير غير الخالصة (إما فاتورة محددة أو الأقدم أولاً)
+        let remainingToApply = payAmt;
+        const targetSales = payDebtForm.saleId
+          ? sales.filter(s => s.id === payDebtForm.saleId)
+          : sales
+            .filter(s => {
+              const matchesCust = payDebtForm.customerId
+                ? s.customerId === payDebtForm.customerId
+                : (s.buyerName || '').trim() === payDebtForm.customerName.trim();
+              return matchesCust && getSaleRemainingDebt(s) > 0;
+            })
+            .sort((a, b) => a.date.localeCompare(b.date));
 
-    for (const s of targetSales) {
-      if (remainingToApply <= 0) break;
-      const owed = getSaleRemainingDebt(s);
-      if (owed <= 0) continue;
-      const applied = Math.min(owed, remainingToApply);
-      const newPaid = Math.round((getSalePaidAmount(s) + applied) * 100) / 100;
-      const newStatus: PaymentStatus = newPaid >= s.total - 0.01 ? 'paid' : 'partial';
-      await db.sales.update(s.id!, {
-        paidAmount: newPaid,
-        paymentStatus: newStatus,
-      });
-      remainingToApply = Math.round((remainingToApply - applied) * 100) / 100;
+        for (const s of targetSales) {
+          if (remainingToApply <= 0) break;
+          const owed = getSaleRemainingDebt(s);
+          if (owed <= 0) continue;
+          const applied = Math.min(owed, remainingToApply);
+          const newPaid = Math.round((getSalePaidAmount(s) + applied) * 100) / 100;
+          const newStatus: PaymentStatus = newPaid >= s.total - 0.01 ? 'paid' : 'partial';
+          await db.sales.update(s.id!, {
+            paidAmount: newPaid,
+            paymentStatus: newStatus,
+          });
+          remainingToApply = Math.round((remainingToApply - applied) * 100) / 100;
+        }
+      },
+      { successMessage: 'تم تسجيل التسديد وتحديث الفواتير', errorMessage: 'تعذر تسجيل التسديد' }
+    );
+
+    if (ok) {
+      setShowPayDebtModal(false);
+      await loadData();
     }
-
-    setShowPayDebtModal(false);
-    loadData();
   }
 
   async function confirmDeletePayment() {
     if (!deletePaymentId) return;
-    const payment = debtPayments.find(p => p.id === deletePaymentId);
-    if (payment && payment.amount > 0) {
-      let remainingToRevert = payment.amount;
-      const candidateSales = payment.saleId
-        ? sales.filter(s => s.id === payment.saleId)
-        : sales
-          .filter(s => {
-            const matchesCust = payment.customerId
-              ? s.customerId === payment.customerId
-              : (s.buyerName || '').trim() === payment.customerName.trim();
-            return matchesCust && getSalePaidAmount(s) > 0;
-          })
-          // عكس التوزيع: نخصم من الأحدث فالأقدم
-          .sort((a, b) => b.date.localeCompare(a.date) || (b.id || 0) - (a.id || 0));
+    const idToDelete = deletePaymentId;
+    const payment = debtPayments.find(p => p.id === idToDelete);
+    const ok = await runAction(
+      async () => {
+        if (payment && payment.amount > 0) {
+          let remainingToRevert = payment.amount;
+          const candidateSales = payment.saleId
+            ? sales.filter(s => s.id === payment.saleId)
+            : sales
+              .filter(s => {
+                const matchesCust = payment.customerId
+                  ? s.customerId === payment.customerId
+                  : (s.buyerName || '').trim() === payment.customerName.trim();
+                return matchesCust && getSalePaidAmount(s) > 0;
+              })
+              // عكس التوزيع: نخصم من الأحدث فالأقدم
+              .sort((a, b) => b.date.localeCompare(a.date) || (b.id || 0) - (a.id || 0));
 
-      for (const s of candidateSales) {
-        if (remainingToRevert <= 0 || !s.id) break;
-        const currentPaid = getSalePaidAmount(s);
-        if (currentPaid <= 0) continue;
-        const revertAmt = Math.min(currentPaid, remainingToRevert);
-        const newPaid = Math.max(0, Math.round((currentPaid - revertAmt) * 100) / 100);
-        const newStatus: PaymentStatus =
-          newPaid >= s.total - 0.01 ? 'paid' : newPaid > 0 ? 'partial' : 'unpaid';
-        await db.sales.update(s.id, {
-          paidAmount: newPaid,
-          paymentStatus: newStatus,
-        });
-        remainingToRevert = Math.round((remainingToRevert - revertAmt) * 100) / 100;
-      }
+          for (const s of candidateSales) {
+            if (remainingToRevert <= 0 || !s.id) break;
+            const currentPaid = getSalePaidAmount(s);
+            if (currentPaid <= 0) continue;
+            const revertAmt = Math.min(currentPaid, remainingToRevert);
+            const newPaid = Math.max(0, Math.round((currentPaid - revertAmt) * 100) / 100);
+            const newStatus: PaymentStatus =
+              newPaid >= s.total - 0.01 ? 'paid' : newPaid > 0 ? 'partial' : 'unpaid';
+            await db.sales.update(s.id, {
+              paidAmount: newPaid,
+              paymentStatus: newStatus,
+            });
+            remainingToRevert = Math.round((remainingToRevert - revertAmt) * 100) / 100;
+          }
+        }
+        await db.debtPayments.delete(idToDelete);
+      },
+      { successMessage: 'تم حذف التسديد وإرجاع الدين', errorMessage: 'تعذر حذف سجل التسديد' }
+    );
+    if (ok) {
+      setDeletePaymentId(null);
+      await loadData();
     }
-    await db.debtPayments.delete(deletePaymentId);
-    setDeletePaymentId(null);
-    loadData();
   }
 
   // --- Change Selling Prices ---
@@ -631,17 +703,19 @@ export default function ProductionPage() {
   }
 
   async function saveNewPrices() {
-    if (settings) {
-      const updatedSellingPrices = {
-        ...settings.sellingPrices,
-        egg: Number(editingEggPrice),
-        tray: Number(editingTrayPrice),
-      };
-      await updateSettings({
-        sellingPrices: updatedSellingPrices,
-      });
+    if (!settings) return;
+    const updatedSellingPrices = {
+      ...settings.sellingPrices,
+      egg: Number(editingEggPrice),
+      tray: Number(editingTrayPrice),
+    };
+    const ok = await runAction(
+      () => updateSettings({ sellingPrices: updatedSellingPrices }),
+      { successMessage: 'تم تحديث أسعار البيع بنجاح', errorMessage: 'تعذر تحديث أسعار البيع' }
+    );
+    if (ok) {
       setShowPriceModal(false);
-      loadData();
+      await loadData();
     }
   }
 
@@ -2290,6 +2364,7 @@ export default function ProductionPage() {
         confirmLabel="حذف"
         confirmColor="red"
       />
+      <ToastBanner toast={toast} onClose={dismissToast} />
     </AppShell>
   );
 }

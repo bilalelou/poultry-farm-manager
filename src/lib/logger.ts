@@ -41,13 +41,16 @@ export async function logSystemEvent(params: {
     });
     if (res.status === 401) return;
     if (!res.ok) throw new Error('Failed to save log to DB');
-  } catch {
+  } catch (err) {
     // حفظ محلياً إذا تعذر الاتصال بالسيرفر
+    console.warn('SystemLog remote write failed, storing locally:', err);
     try {
       const existing: SystemLog[] = JSON.parse(localStorage.getItem(LOCAL_LOGS_KEY) || '[]');
       existing.unshift({ ...entry, id: -Date.now() });
       localStorage.setItem(LOCAL_LOGS_KEY, JSON.stringify(existing.slice(0, 100)));
-    } catch {}
+    } catch (storageErr) {
+      console.warn('Local fallback log persistence failed:', storageErr);
+    }
   }
 }
 
@@ -64,5 +67,7 @@ export function clearLocalFallbackLogs(): void {
   if (typeof window === 'undefined') return;
   try {
     localStorage.removeItem(LOCAL_LOGS_KEY);
-  } catch {}
+  } catch (err) {
+    console.warn('Failed to clear local fallback logs:', err);
+  }
 }

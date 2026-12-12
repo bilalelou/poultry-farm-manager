@@ -2,8 +2,9 @@
 
 import { useState, useEffect, useMemo, useSyncExternalStore } from 'react';
 import AppShell from '@/components/AppShell';
-import { Card, KPICard, Modal, ProgressBar, LoadingSpinner } from '@/components/ui';
+import { Card, KPICard, Modal, ProgressBar, LoadingSpinner, ToastBanner } from '@/components/ui';
 import { db, getSettings } from '@/lib/db';
+import { useActionToast } from '@/lib/use-action-toast';
 import type { Settings, DailyProduction, Expense, Sale, IncubatorBatch, RearingBatch, FlockGroup, PayableDebt } from '@/lib/types';
 import { PAYABLE_CATEGORY_LABELS } from '@/lib/types';
 import { formatCurrency, formatPercent, formatNumber, todayISO, addDays, getMonthKey, ARABIC_MONTHS, cn } from '@/lib/utils';
@@ -67,6 +68,7 @@ export default function DashboardPage() {
   const [eggForm, setEggForm] = useState({ date: todayISO(), activeHenCount: 0, dailyMortality: 0, totalEggsCollected: 0, brokenEggs: 0, incubatorEggs: 0, personalUse: 0, minTemp: '', maxTemp: '' });
   const [eggTempError, setEggTempError] = useState<string | null>(null);
   const [expenseForm, setExpenseForm] = useState({ date: todayISO(), category: 'feed' as const, description: '', quantity: 1, unitPrice: 0 });
+  const { toast, dismissToast, runAction } = useActionToast();
   const mounted = useSyncExternalStore(
     () => () => { },
     () => true,
@@ -275,41 +277,55 @@ export default function DashboardPage() {
 
     const net = eggForm.totalEggsCollected - eggForm.brokenEggs - eggForm.incubatorEggs - eggForm.personalUse;
     const rate = eggForm.activeHenCount > 0 ? (eggForm.totalEggsCollected / eggForm.activeHenCount) * 100 : 0;
-    await db.dailyProduction.add({
-      date: eggForm.date,
-      activeHenCount: eggForm.activeHenCount,
-      dailyMortality: eggForm.dailyMortality,
-      totalEggsCollected: eggForm.totalEggsCollected,
-      brokenEggs: eggForm.brokenEggs,
-      incubatorEggs: eggForm.incubatorEggs,
-      personalUse: eggForm.personalUse,
-      minTemp: parsedMinTemp,
-      maxTemp: parsedMaxTemp,
-      netSaleableEggs: Math.max(0, net),
-      productionRate: Math.round(rate * 10) / 10,
-    });
-    if (eggForm.dailyMortality > 0) {
-      await applyDailyMortalityToFlock(eggForm.dailyMortality, eggForm.date, 'نفوق مسجل من لوحة القيادة');
+    const ok = await runAction(
+      async () => {
+        await db.dailyProduction.add({
+          date: eggForm.date,
+          activeHenCount: eggForm.activeHenCount,
+          dailyMortality: eggForm.dailyMortality,
+          totalEggsCollected: eggForm.totalEggsCollected,
+          brokenEggs: eggForm.brokenEggs,
+          incubatorEggs: eggForm.incubatorEggs,
+          personalUse: eggForm.personalUse,
+          minTemp: parsedMinTemp,
+          maxTemp: parsedMaxTemp,
+          netSaleableEggs: Math.max(0, net),
+          productionRate: Math.round(rate * 10) / 10,
+        });
+        if (eggForm.dailyMortality > 0) {
+          await applyDailyMortalityToFlock(eggForm.dailyMortality, eggForm.date, 'نفوق مسجل من لوحة القيادة');
+        }
+      },
+      { successMessage: 'تم تسجيل الإنتاج اليومي بنجاح', errorMessage: 'تعذر حفظ سجل الإنتاج' }
+    );
+    if (ok) {
+      setShowEggModal(false);
+      setEggForm({ date: todayISO(), activeHenCount: eggForm.activeHenCount, dailyMortality: 0, totalEggsCollected: 0, brokenEggs: 0, incubatorEggs: 0, personalUse: 0, minTemp: '', maxTemp: '' });
+      await loadData();
     }
-    setShowEggModal(false);
-    setEggForm({ date: todayISO(), activeHenCount: eggForm.activeHenCount, dailyMortality: 0, totalEggsCollected: 0, brokenEggs: 0, incubatorEggs: 0, personalUse: 0, minTemp: '', maxTemp: '' });
-    loadData();
   }
 
   async function saveExpense() {
-    await db.expenses.add({
-      date: expenseForm.date,
-      scope: 'general',
-      type: 'operational',
-      category: expenseForm.category,
-      description: expenseForm.description,
-      quantity: expenseForm.quantity,
-      unitPrice: expenseForm.unitPrice,
-      total: expenseForm.quantity * expenseForm.unitPrice,
-    });
-    setShowExpenseModal(false);
-    setExpenseForm({ date: todayISO(), category: 'feed', description: '', quantity: 1, unitPrice: 0 });
-    loadData();
+    if (!expenseForm.description.trim()) return;
+    const ok = await runAction(
+      () =>
+        db.expenses.add({
+          date: expenseForm.date,
+          scope: 'general',
+          type: 'operational',
+          category: expenseForm.category,
+          description: expenseForm.description,
+          quantity: expenseForm.quantity,
+          unitPrice: expenseForm.unitPrice,
+          total: expenseForm.quantity * expenseForm.unitPrice,
+        }),
+      { successMessage: 'تم حفظ المصروف بنجاح', errorMessage: 'تعذر حفظ المصروف' }
+    );
+    if (ok) {
+      setShowExpenseModal(false);
+      setExpenseForm({ date: todayISO(), category: 'feed', description: '', quantity: 1, unitPrice: 0 });
+      await loadData();
+    }
   }
 
   if (loading) return <AppShell><LoadingSpinner /></AppShell>;
@@ -684,6 +700,7 @@ export default function DashboardPage() {
           حفظ المصروف
         </button>
       </Modal>
+      <ToastBanner toast={toast} onClose={dismissToast} />
     </AppShell>
   );
 }

@@ -3,8 +3,9 @@
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import AppShell from '@/components/AppShell';
-import { Card, LoadingSpinner, ConfirmDialog } from '@/components/ui';
+import { Card, LoadingSpinner, ConfirmDialog, ToastBanner } from '@/components/ui';
 import { db, getSettings, updateSettings, DEFAULT_SETTINGS } from '@/lib/db';
+import { useActionToast } from '@/lib/use-action-toast';
 import type { Settings } from '@/lib/types';
 import { Settings as SettingsIcon, Download, Upload, RotateCcw, Check, RefreshCw, Shield } from 'lucide-react';
 import { seedDatabase } from '@/lib/seed';
@@ -22,6 +23,7 @@ export default function SettingsPage() {
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [passwordStatus, setPasswordStatus] = useState('');
   const [updatingPassword, setUpdatingPassword] = useState(false);
+  const { toast, busy, dismissToast, runAction } = useActionToast();
 
   async function handleChangePassword() {
     setPasswordStatus('');
@@ -67,28 +69,45 @@ export default function SettingsPage() {
   async function save() {
     const { id: _ignoredId, ...rest } = settings;
     void _ignoredId;
-    await updateSettings(rest);
-    setSaved(true);
-    setTimeout(() => setSaved(false), 3000);
+    const ok = await runAction(
+      () => updateSettings(rest),
+      { successMessage: 'تم حفظ الإعدادات بنجاح', errorMessage: 'تعذر حفظ الإعدادات' }
+    );
+    if (ok) {
+      setSaved(true);
+      setTimeout(() => setSaved(false), 3000);
+    }
   }
 
   async function resetDefaults() {
-    if (settings.id) {
-      await db.settings.update(settings.id, DEFAULT_SETTINGS);
-      setSettings({ ...DEFAULT_SETTINGS, id: settings.id });
-    }
-    setShowReset(false);
+    const ok = await runAction(
+      async () => {
+        if (settings.id) {
+          await db.settings.update(settings.id, DEFAULT_SETTINGS);
+          setSettings({ ...DEFAULT_SETTINGS, id: settings.id });
+        }
+      },
+      { successMessage: 'تمت استعادة الإعدادات الافتراضية', errorMessage: 'تعذر إعادة تعيين الإعدادات' }
+    );
+    if (ok) setShowReset(false);
   }
 
   async function loadRealData() {
-    await seedDatabase(true);
-    const s = await getSettings();
-    setSettings(s);
-    setImportStatus('✅ تم تصفير البيانات وتحميل بيانات مشروعك الحقيقية بنجاح!');
-    setTimeout(() => {
-      setImportStatus('');
-      router.push('/dashboard');
-    }, 1500);
+    const ok = await runAction(
+      async () => {
+        await seedDatabase(true);
+        const s = await getSettings();
+        setSettings(s);
+      },
+      { errorMessage: 'تعذر إعادة تحميل البيانات الافتراضية' }
+    );
+    if (ok) {
+      setImportStatus('✅ تم تصفير البيانات وتحميل بيانات مشروعك الحقيقية بنجاح!');
+      setTimeout(() => {
+        setImportStatus('');
+        router.push('/dashboard');
+      }, 1500);
+    }
   }
 
   async function exportBackup() {
@@ -356,6 +375,8 @@ export default function SettingsPage() {
         confirmLabel="نعم، تصفير وإعادة التحميل"
         confirmColor="red"
       />
+      <ToastBanner toast={toast} onClose={dismissToast} />
+      {busy && <span className="sr-only">جاري التنفيذ</span>}
     </AppShell>
   );
 }

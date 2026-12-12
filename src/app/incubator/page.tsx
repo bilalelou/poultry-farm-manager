@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useMemo } from 'react';
 import Link from 'next/link';
 import AppShell from '@/components/AppShell';
 import { Card, Badge, Modal, EmptyState, LoadingSpinner, ConfirmDialog } from '@/components/ui';
-import { db, getSettings } from '@/lib/db';
+import { db, getSettings, extractUserErrorMessage } from '@/lib/db';
 import {
   clampPercent,
   getBatchFlockSyncStatus,
@@ -235,50 +235,55 @@ export default function IncubatorPage() {
     const costPerChick =
       hatched !== undefined && hatched > 0 ? Math.round((totalCost / hatched) * 100) / 100 : undefined;
 
-    if (editingBatchId) {
-      await db.incubatorBatches.update(editingBatchId, {
-        batchCode: form.batchCode,
-        startDate: form.startDate,
-        eggCount,
-        eggSource: form.eggSource,
-        eggCost: Number(form.eggCost),
-        electricityCost: Number(form.electricityCost),
-        cleaningCost: Number(form.cleaningCost),
-        status: form.status,
-        fertilizedCount: fertilized,
-        fertilityRate,
-        hatchedChicks: hatched,
-        spoiledEggs: spoiled,
-        hatchRate,
-        totalCost,
-        costPerChick,
-        notes: form.notes,
-      });
-    } else {
-      await db.incubatorBatches.add({
-        batchCode: form.batchCode,
-        startDate: form.startDate,
-        eggCount,
-        eggSource: form.eggSource,
-        eggCost: Number(form.eggCost),
-        electricityCost: Number(form.electricityCost),
-        cleaningCost: Number(form.cleaningCost),
-        status: form.status,
-        fertilizedCount: fertilized,
-        fertilityRate,
-        hatchedChicks: hatched,
-        spoiledEggs: spoiled,
-        hatchRate,
-        totalCost,
-        costPerChick,
-        notes: form.notes,
-        createdAt: todayISO(),
-      });
-    }
+    try {
+      if (editingBatchId) {
+        await db.incubatorBatches.update(editingBatchId, {
+          batchCode: form.batchCode,
+          startDate: form.startDate,
+          eggCount,
+          eggSource: form.eggSource,
+          eggCost: Number(form.eggCost),
+          electricityCost: Number(form.electricityCost),
+          cleaningCost: Number(form.cleaningCost),
+          status: form.status,
+          fertilizedCount: fertilized,
+          fertilityRate,
+          hatchedChicks: hatched,
+          spoiledEggs: spoiled,
+          hatchRate,
+          totalCost,
+          costPerChick,
+          notes: form.notes,
+        });
+      } else {
+        await db.incubatorBatches.add({
+          batchCode: form.batchCode,
+          startDate: form.startDate,
+          eggCount,
+          eggSource: form.eggSource,
+          eggCost: Number(form.eggCost),
+          electricityCost: Number(form.electricityCost),
+          cleaningCost: Number(form.cleaningCost),
+          status: form.status,
+          fertilizedCount: fertilized,
+          fertilityRate,
+          hatchedChicks: hatched,
+          spoiledEggs: spoiled,
+          hatchRate,
+          totalCost,
+          costPerChick,
+          notes: form.notes,
+          createdAt: todayISO(),
+        });
+      }
 
-    setShowForm(false);
-    await loadData();
-    showToast('success', editingBatchId ? 'تم تحديث معطيات الدفعة بنجاح' : 'تم إنشاء دفعة الفقاسة بنجاح');
+      setShowForm(false);
+      await loadData();
+      showToast('success', editingBatchId ? 'تم تحديث معطيات الدفعة بنجاح' : 'تم إنشاء دفعة الفقاسة بنجاح');
+    } catch (err) {
+      console.error(err);
+      showToast('error', extractUserErrorMessage(err, 'تعذر حفظ بيانات دفعة الفقاسة'));
+    }
   }
 
   async function submitHatchModal() {
@@ -344,10 +349,16 @@ export default function IncubatorPage() {
   }
 
   async function confirmDelete() {
-    if (deleteTargetId) {
+    if (!deleteTargetId) return;
+    try {
       await db.incubatorBatches.delete(deleteTargetId);
       setDeleteTargetId(null);
-      loadData();
+      await loadData();
+      showToast('success', 'تم حذف دفعة الفقاسة');
+    } catch (err) {
+      console.error(err);
+      setDeleteTargetId(null);
+      showToast('error', extractUserErrorMessage(err, 'تعذر حذف دفعة الفقاسة'));
     }
   }
 

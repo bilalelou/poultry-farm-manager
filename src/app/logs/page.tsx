@@ -2,8 +2,9 @@
 
 import { useState, useEffect, useMemo } from 'react';
 import AppShell from '@/components/AppShell';
-import { Card, Badge, LoadingSpinner, ConfirmDialog } from '@/components/ui';
+import { Card, Badge, LoadingSpinner, ConfirmDialog, ToastBanner } from '@/components/ui';
 import { db } from '@/lib/db';
+import { useActionToast } from '@/lib/use-action-toast';
 import type { SystemLog, SystemLogLevel } from '@/lib/types';
 import { getLocalFallbackLogs, clearLocalFallbackLogs } from '@/lib/logger';
 import { cn } from '@/lib/utils';
@@ -34,6 +35,7 @@ export default function LogsPage() {
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [copiedId, setCopiedId] = useState<number | null>(null);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
+  const { toast, dismissToast, runAction } = useActionToast();
 
   useEffect(() => {
     loadLogs();
@@ -54,21 +56,38 @@ export default function LogsPage() {
 
   async function toggleResolved(log: SystemLog) {
     if (!log.id || log.id < 0) return;
-    await db.systemLogs.update(log.id, { resolved: !log.resolved });
-    loadLogs();
+    const nextResolved = !log.resolved;
+    const ok = await runAction(
+      () => db.systemLogs.update(log.id!, { resolved: nextResolved }),
+      {
+        successMessage: nextResolved ? 'تم تعليم السجل كمحلول' : 'تمت إعادة فتح السجل',
+        errorMessage: 'تعذر تحديث حالة السجل',
+      }
+    );
+    if (ok) await loadLogs();
   }
 
   async function deleteLog(id?: number) {
     if (!id || id < 0) return;
-    await db.systemLogs.delete(id);
-    loadLogs();
+    const ok = await runAction(
+      () => db.systemLogs.delete(id),
+      { successMessage: 'تم حذف السجل', errorMessage: 'تعذر حذف السجل' }
+    );
+    if (ok) await loadLogs();
   }
 
   async function clearAllLogs() {
-    await db.systemLogs.clear();
-    clearLocalFallbackLogs();
-    setShowClearConfirm(false);
-    loadLogs();
+    const ok = await runAction(
+      async () => {
+        await db.systemLogs.clear();
+        clearLocalFallbackLogs();
+      },
+      { successMessage: 'تم مسح جميع السجلات', errorMessage: 'تعذر مسح السجلات' }
+    );
+    if (ok) {
+      setShowClearConfirm(false);
+      await loadLogs();
+    }
   }
 
   function copyLog(log: SystemLog) {
@@ -309,6 +328,7 @@ export default function LogsPage() {
         confirmLabel="مسح الكل"
         confirmColor="red"
       />
+      <ToastBanner toast={toast} onClose={dismissToast} />
     </AppShell>
   );
 }

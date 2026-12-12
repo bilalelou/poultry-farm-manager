@@ -2,8 +2,9 @@
 
 import { useState, useEffect, useMemo } from 'react';
 import AppShell from '@/components/AppShell';
-import { Card, Badge, Modal, LoadingSpinner, ConfirmDialog } from '@/components/ui';
+import { Card, Badge, Modal, LoadingSpinner, ConfirmDialog, ToastBanner } from '@/components/ui';
 import { db, getSettings } from '@/lib/db';
+import { useActionToast } from '@/lib/use-action-toast';
 import type { Expense, Settings, ExpenseCategory, FeedMovement, FeedStockType, FeedMovementType, FlockGroup } from '@/lib/types';
 import { EXPENSE_CATEGORY_LABELS, EXPENSE_SCOPE_LABELS, EXPENSE_TYPE_LABELS, FEED_TYPE_LABELS, FEED_MOVEMENT_LABELS } from '@/lib/types';
 import {
@@ -71,6 +72,7 @@ export default function ExpensesPage() {
 
   // Cash flow
   const [cashFlowData, setCashFlowData] = useState<Array<{ month: string; revenue: number; opExpenses: number; capExpenses: number; netFlow: number; cumBalance: number }>>([]);
+  const { toast, dismissToast, runAction } = useActionToast();
 
   useEffect(() => { loadData(); }, []);
 
@@ -156,50 +158,65 @@ export default function ExpensesPage() {
   async function saveExpense() {
     const total = form.quantity * form.unitPrice;
     const { feedType, feedKg, ...expenseData } = form;
-    if (editingExpenseId) {
-      await db.expenses.update(editingExpenseId, {
-        ...expenseData,
-        total,
-      });
-    } else {
-      const createdId = await db.expenses.add({
-        ...expenseData,
-        total,
-      });
-      if (form.category === 'feed' && feedKg > 0) {
-        await db.feedMovements.add({
-          date: form.date,
-          movementType: 'purchase',
-          feedType,
-          quantityKg: Number(feedKg),
-          cost: total,
-          expenseId: typeof createdId === 'number' ? createdId : undefined,
-          notes: form.description || 'شراء علف من المصاريف',
-        });
+    const ok = await runAction(
+      async () => {
+        if (editingExpenseId) {
+          await db.expenses.update(editingExpenseId, {
+            ...expenseData,
+            total,
+          });
+        } else {
+          const createdId = await db.expenses.add({
+            ...expenseData,
+            total,
+          });
+          if (form.category === 'feed' && feedKg > 0) {
+            await db.feedMovements.add({
+              date: form.date,
+              movementType: 'purchase',
+              feedType,
+              quantityKg: Number(feedKg),
+              cost: total,
+              expenseId: typeof createdId === 'number' ? createdId : undefined,
+              notes: form.description || 'شراء علف من المصاريف',
+            });
+          }
+        }
+      },
+      {
+        successMessage: editingExpenseId ? 'تم تحديث بيانات المصروف' : 'تم حفظ المصروف بنجاح',
+        errorMessage: 'تعذر حفظ المصروف',
       }
+    );
+    if (ok) {
+      setShowForm(false);
+      setEditingExpenseId(null);
+      await loadData();
     }
-    setShowForm(false);
-    setEditingExpenseId(null);
-    loadData();
   }
 
   async function logDailyFeedConsumption() {
     if (!feedInventory || feedInventory.dailyFlockConsumptionKg <= 0) return;
     const today = todayISO();
-    for (const fType of ['starter', 'grower', 'preLayer', 'layer'] as FeedStockType[]) {
-      const kg = feedInventory.dailyByTypeKg[fType];
-      if (kg > 0) {
-        await db.feedMovements.add({
-          date: today,
-          movementType: 'consumption',
-          feedType: fType,
-          quantityKg: kg,
-          cost: 0,
-          notes: `استهلاك يومي تلقائي للقطيع (${today})`,
-        });
-      }
-    }
-    loadData();
+    const ok = await runAction(
+      async () => {
+        for (const fType of ['starter', 'grower', 'preLayer', 'layer'] as FeedStockType[]) {
+          const kg = feedInventory.dailyByTypeKg[fType];
+          if (kg > 0) {
+            await db.feedMovements.add({
+              date: today,
+              movementType: 'consumption',
+              feedType: fType,
+              quantityKg: kg,
+              cost: 0,
+              notes: `استهلاك يومي تلقائي للقطيع (${today})`,
+            });
+          }
+        }
+      },
+      { successMessage: 'تم خصم الاستهلاك اليومي للعلف', errorMessage: 'تعذر تسجيل استهلاك العلف' }
+    );
+    if (ok) await loadData();
   }
 
   function openCreateFeedModal() {
@@ -262,18 +279,28 @@ export default function ExpensesPage() {
       notes: feedForm.notes.trim() || null,
     };
 
-    if (editingFeedId) {
-      await db.feedMovements.update(editingFeedId, payload);
-    } else {
-      await db.feedMovements.add({
-        ...payload,
-        notes: feedForm.notes.trim() || undefined,
-      });
-    }
+    const ok = await runAction(
+      async () => {
+        if (editingFeedId) {
+          await db.feedMovements.update(editingFeedId, payload);
+        } else {
+          await db.feedMovements.add({
+            ...payload,
+            notes: feedForm.notes.trim() || undefined,
+          });
+        }
+      },
+      {
+        successMessage: editingFeedId ? 'تم تحديث حركة العلف' : 'تم تسجيل حركة العلف بنجاح',
+        errorMessage: 'تعذر حفظ حركة العلف',
+      }
+    );
 
-    setShowFeedModal(false);
-    setEditingFeedId(null);
-    loadData();
+    if (ok) {
+      setShowFeedModal(false);
+      setEditingFeedId(null);
+      await loadData();
+    }
   }
 
   async function saveStockAdjustment() {
@@ -284,31 +311,47 @@ export default function ExpensesPage() {
       return;
     }
     const prevKg = feedInventory?.stockByType[adjustForm.feedType] ?? 0;
-    await db.feedMovements.add({
-      date: adjustForm.date,
-      movementType: 'adjustment',
-      feedType: adjustForm.feedType,
-      quantityKg: delta,
-      cost: 0,
-      notes: adjustForm.notes.trim() || `تعديل الرصيد الفعلي: من ${prevKg} كغ إلى ${targetKg} كغ`,
-    });
-    setShowAdjustStockModal(false);
-    loadData();
+    const ok = await runAction(
+      () =>
+        db.feedMovements.add({
+          date: adjustForm.date,
+          movementType: 'adjustment',
+          feedType: adjustForm.feedType,
+          quantityKg: delta,
+          cost: 0,
+          notes: adjustForm.notes.trim() || `تعديل الرصيد الفعلي: من ${prevKg} كغ إلى ${targetKg} كغ`,
+        }),
+      { successMessage: 'تم تعديل رصيد مخزون العلف', errorMessage: 'تعذر تعديل رصيد العلف' }
+    );
+    if (ok) {
+      setShowAdjustStockModal(false);
+      await loadData();
+    }
   }
 
   async function confirmDeleteFeedMovement() {
-    if (deleteFeedId) {
-      await db.feedMovements.delete(deleteFeedId);
+    if (!deleteFeedId) return;
+    const idToDelete = deleteFeedId;
+    const ok = await runAction(
+      () => db.feedMovements.delete(idToDelete),
+      { successMessage: 'تم حذف حركة العلف', errorMessage: 'تعذر حذف حركة العلف' }
+    );
+    if (ok) {
       setDeleteFeedId(null);
-      loadData();
+      await loadData();
     }
   }
 
   async function confirmDeleteExpense() {
-    if (deleteExpenseId) {
-      await db.expenses.delete(deleteExpenseId);
+    if (!deleteExpenseId) return;
+    const idToDelete = deleteExpenseId;
+    const ok = await runAction(
+      () => db.expenses.delete(idToDelete),
+      { successMessage: 'تم حذف المصروف', errorMessage: 'تعذر حذف المصروف' }
+    );
+    if (ok) {
       setDeleteExpenseId(null);
-      loadData();
+      await loadData();
     }
   }
 
@@ -953,6 +996,7 @@ export default function ExpensesPage() {
           </Card>
         </>
       )}
+      <ToastBanner toast={toast} onClose={dismissToast} />
     </AppShell>
   );
 }

@@ -2,10 +2,11 @@
 
 import { useState, useEffect } from 'react';
 import AppShell from '@/components/AppShell';
-import { Card, Badge, Modal, LoadingSpinner, ConfirmDialog } from '@/components/ui';
+import { Card, Badge, Modal, LoadingSpinner, ConfirmDialog, ToastBanner } from '@/components/ui';
 import VaccinationModal, { type VaccinationPreset } from '@/components/VaccinationModal';
 import VaccinationScheduleCard from '@/components/VaccinationScheduleCard';
 import { db } from '@/lib/db';
+import { useActionToast } from '@/lib/use-action-toast';
 import {
   deleteVaccinationRecord,
   getCompletedScheduleMap,
@@ -51,6 +52,7 @@ export default function FlockPage() {
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<string>('all');
   const [movementTypeFilter, setMovementTypeFilter] = useState<string>('all');
+  const { toast, dismissToast, runAction } = useActionToast();
 
   // Modal State
   const [showModal, setShowModal] = useState(false);
@@ -123,8 +125,13 @@ export default function FlockPage() {
   }
 
   async function confirmDeleteVax() {
-    if (deleteVaxId !== null) {
-      await deleteVaccinationRecord(deleteVaxId);
+    if (deleteVaxId === null) return;
+    const idToDelete = deleteVaxId;
+    const ok = await runAction(
+      () => deleteVaccinationRecord(idToDelete),
+      { successMessage: 'تم حذف سجل التلقيح', errorMessage: 'تعذر حذف سجل التلقيح' }
+    );
+    if (ok) {
       setDeleteVaxId(null);
       await loadData();
     }
@@ -203,24 +210,34 @@ export default function FlockPage() {
       headCount: form.malesCount + form.femalesCount,
     };
 
-    if (editingId) {
-      await db.flockGroups.update(editingId, dataToSave);
-    } else {
-      const createdId = await db.flockGroups.add(dataToSave);
-      await db.flockMovements.add({
-        date: todayISO(),
-        flockGroupId: typeof createdId === 'number' ? createdId : undefined,
-        flockName: form.name,
-        movementType: 'addition',
-        toLocation: form.housing || form.name,
-        malesCount: form.malesCount,
-        femalesCount: form.femalesCount,
-        totalCount: form.malesCount + form.femalesCount,
-        reason: 'إضافة مجموعة جديدة للقطيع',
-      });
+    const ok = await runAction(
+      async () => {
+        if (editingId) {
+          await db.flockGroups.update(editingId, dataToSave);
+        } else {
+          const createdId = await db.flockGroups.add(dataToSave);
+          await db.flockMovements.add({
+            date: todayISO(),
+            flockGroupId: typeof createdId === 'number' ? createdId : undefined,
+            flockName: form.name,
+            movementType: 'addition',
+            toLocation: form.housing || form.name,
+            malesCount: form.malesCount,
+            femalesCount: form.femalesCount,
+            totalCount: form.malesCount + form.femalesCount,
+            reason: 'إضافة مجموعة جديدة للقطيع',
+          });
+        }
+      },
+      {
+        successMessage: editingId ? 'تم تحديث بيانات المجموعة' : 'تمت إضافة مجموعة القطيع بنجاح',
+        errorMessage: 'تعذر حفظ بيانات المجموعة',
+      }
+    );
+    if (ok) {
+      setShowModal(false);
+      await loadData();
     }
-    setShowModal(false);
-    loadData();
   }
 
   function openMovementModal(group?: FlockGroup, defaultType: FlockMovementType = 'transfer') {
@@ -254,89 +271,106 @@ export default function FlockPage() {
         ? groups.find(g => g.id === Number(movementForm.targetGroupId))
         : undefined;
 
-    if (movementForm.movementType === 'addition') {
-      const nextMales = srcGroup.malesCount + mCount;
-      const nextFemales = srcGroup.femalesCount + fCount;
-      await db.flockGroups.update(srcGroup.id!, {
-        malesCount: nextMales,
-        femalesCount: nextFemales,
-        headCount: nextMales + nextFemales,
-      });
-    } else if (movementForm.movementType === 'transfer') {
-      if (targetGroup && targetGroup.id !== srcGroup.id) {
-        const srcMales = Math.max(0, srcGroup.malesCount - mCount);
-        const srcFemales = Math.max(0, srcGroup.femalesCount - fCount);
-        await db.flockGroups.update(srcGroup.id!, {
-          malesCount: srcMales,
-          femalesCount: srcFemales,
-          headCount: srcMales + srcFemales,
+    const ok = await runAction(
+      async () => {
+        if (movementForm.movementType === 'addition') {
+          const nextMales = srcGroup.malesCount + mCount;
+          const nextFemales = srcGroup.femalesCount + fCount;
+          await db.flockGroups.update(srcGroup.id!, {
+            malesCount: nextMales,
+            femalesCount: nextFemales,
+            headCount: nextMales + nextFemales,
+          });
+        } else if (movementForm.movementType === 'transfer') {
+          if (targetGroup && targetGroup.id !== srcGroup.id) {
+            const srcMales = Math.max(0, srcGroup.malesCount - mCount);
+            const srcFemales = Math.max(0, srcGroup.femalesCount - fCount);
+            await db.flockGroups.update(srcGroup.id!, {
+              malesCount: srcMales,
+              femalesCount: srcFemales,
+              headCount: srcMales + srcFemales,
+            });
+            const dstMales = targetGroup.malesCount + mCount;
+            const dstFemales = targetGroup.femalesCount + fCount;
+            await db.flockGroups.update(targetGroup.id!, {
+              malesCount: dstMales,
+              femalesCount: dstFemales,
+              headCount: dstMales + dstFemales,
+            });
+          } else if (movementForm.toLocation.trim() && total >= srcGroup.headCount) {
+            // نقل المجموعة كلها إلى عنبر جديد
+            await db.flockGroups.update(srcGroup.id!, {
+              housing: movementForm.toLocation.trim(),
+            });
+          } else if (movementForm.toLocation.trim()) {
+            // نقل جزئي لعنبر جديد: ننقص من المصدر
+            const srcMales = Math.max(0, srcGroup.malesCount - mCount);
+            const srcFemales = Math.max(0, srcGroup.femalesCount - fCount);
+            await db.flockGroups.update(srcGroup.id!, {
+              malesCount: srcMales,
+              femalesCount: srcFemales,
+              headCount: srcMales + srcFemales,
+            });
+          }
+        } else {
+          // mortality | sale | culling
+          const srcMales = Math.max(0, srcGroup.malesCount - mCount);
+          const srcFemales = Math.max(0, srcGroup.femalesCount - fCount);
+          await db.flockGroups.update(srcGroup.id!, {
+            malesCount: srcMales,
+            femalesCount: srcFemales,
+            headCount: srcMales + srcFemales,
+          });
+        }
+
+        await db.flockMovements.add({
+          date: movementForm.date,
+          flockGroupId: srcGroup.id,
+          flockName: srcGroup.name,
+          movementType: movementForm.movementType,
+          fromLocation: movementForm.fromLocation || srcGroup.housing || srcGroup.name,
+          toLocation: targetGroup
+            ? `${targetGroup.name}${targetGroup.housing ? ` (${targetGroup.housing})` : ''}`
+            : movementForm.toLocation || undefined,
+          malesCount: mCount,
+          femalesCount: fCount,
+          totalCount: total,
+          reason: movementForm.reason || undefined,
+          notes: movementForm.notes || undefined,
         });
-        const dstMales = targetGroup.malesCount + mCount;
-        const dstFemales = targetGroup.femalesCount + fCount;
-        await db.flockGroups.update(targetGroup.id!, {
-          malesCount: dstMales,
-          femalesCount: dstFemales,
-          headCount: dstMales + dstFemales,
-        });
-      } else if (movementForm.toLocation.trim() && total >= srcGroup.headCount) {
-        // نقل المجموعة كلها إلى عنبر جديد
-        await db.flockGroups.update(srcGroup.id!, {
-          housing: movementForm.toLocation.trim(),
-        });
-      } else if (movementForm.toLocation.trim()) {
-        // نقل جزئي لعنبر جديد: ننقص من المصدر
-        const srcMales = Math.max(0, srcGroup.malesCount - mCount);
-        const srcFemales = Math.max(0, srcGroup.femalesCount - fCount);
-        await db.flockGroups.update(srcGroup.id!, {
-          malesCount: srcMales,
-          femalesCount: srcFemales,
-          headCount: srcMales + srcFemales,
-        });
-      }
-    } else {
-      // mortality | sale | culling
-      const srcMales = Math.max(0, srcGroup.malesCount - mCount);
-      const srcFemales = Math.max(0, srcGroup.femalesCount - fCount);
-      await db.flockGroups.update(srcGroup.id!, {
-        malesCount: srcMales,
-        femalesCount: srcFemales,
-        headCount: srcMales + srcFemales,
-      });
+      },
+      { successMessage: 'تم تسجيل حركة القطيع وتحديث الأعداد', errorMessage: 'تعذر تسجيل حركة القطيع' }
+    );
+
+    if (ok) {
+      setShowMovementModal(false);
+      await loadData();
     }
-
-    await db.flockMovements.add({
-      date: movementForm.date,
-      flockGroupId: srcGroup.id,
-      flockName: srcGroup.name,
-      movementType: movementForm.movementType,
-      fromLocation: movementForm.fromLocation || srcGroup.housing || srcGroup.name,
-      toLocation: targetGroup
-        ? `${targetGroup.name}${targetGroup.housing ? ` (${targetGroup.housing})` : ''}`
-        : movementForm.toLocation || undefined,
-      malesCount: mCount,
-      femalesCount: fCount,
-      totalCount: total,
-      reason: movementForm.reason || undefined,
-      notes: movementForm.notes || undefined,
-    });
-
-    setShowMovementModal(false);
-    loadData();
   }
 
   async function confirmDeleteMovement() {
-    if (deleteMovementId) {
-      await db.flockMovements.delete(deleteMovementId);
+    if (!deleteMovementId) return;
+    const idToDelete = deleteMovementId;
+    const ok = await runAction(
+      () => db.flockMovements.delete(idToDelete),
+      { successMessage: 'تم حذف سجل الحركة', errorMessage: 'تعذر حذف سجل الحركة' }
+    );
+    if (ok) {
       setDeleteMovementId(null);
-      loadData();
+      await loadData();
     }
   }
 
   async function confirmDelete() {
-    if (deleteTargetId) {
-      await db.flockGroups.delete(deleteTargetId);
+    if (!deleteTargetId) return;
+    const idToDelete = deleteTargetId;
+    const ok = await runAction(
+      () => db.flockGroups.delete(idToDelete),
+      { successMessage: 'تم حذف مجموعة القطيع', errorMessage: 'تعذر حذف المجموعة' }
+    );
+    if (ok) {
       setDeleteTargetId(null);
-      loadData();
+      await loadData();
     }
   }
 
@@ -1186,6 +1220,7 @@ export default function FlockPage() {
         confirmLabel="حذف"
         confirmColor="red"
       />
+      <ToastBanner toast={toast} onClose={dismissToast} />
     </AppShell>
   );
 }

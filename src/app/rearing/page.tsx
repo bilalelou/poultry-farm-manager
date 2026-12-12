@@ -3,8 +3,9 @@
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import AppShell from '@/components/AppShell';
-import { Card, Badge, Modal, EmptyState, LoadingSpinner, ConfirmDialog } from '@/components/ui';
+import { Card, Badge, Modal, EmptyState, LoadingSpinner, ConfirmDialog, ToastBanner } from '@/components/ui';
 import { db } from '@/lib/db';
+import { useActionToast } from '@/lib/use-action-toast';
 import { transferRearingBatchToProduction, checkAndRunAutoTransfers } from '@/lib/transfer-helpers';
 import type { RearingBatch, RearingStatus } from '@/lib/types';
 import { REARING_STATUS_LABELS } from '@/lib/types';
@@ -43,6 +44,7 @@ export default function RearingListPage() {
   // Transfer Modal state
   const [transferBatch, setTransferBatch] = useState<RearingBatch | null>(null);
   const [autoTransferredNotices, setAutoTransferredNotices] = useState<string[]>([]);
+  const { toast, dismissToast, runAction } = useActionToast();
 
   useEffect(() => {
     loadData();
@@ -158,30 +160,50 @@ export default function RearingListPage() {
       notes: form.notes,
     };
 
-    if (editingBatchId) {
-      await db.rearingBatches.update(editingBatchId, dataToSave);
-    } else {
-      await db.rearingBatches.add(dataToSave);
+    const ok = await runAction(
+      async () => {
+        if (editingBatchId) {
+          await db.rearingBatches.update(editingBatchId, dataToSave);
+        } else {
+          await db.rearingBatches.add(dataToSave);
+        }
+      },
+      {
+        successMessage: editingBatchId ? 'تم تحديث دفعة التربية بنجاح' : 'تمت إضافة دفعة التربية بنجاح',
+        errorMessage: 'تعذر حفظ دفعة التربية',
+      }
+    );
+    if (ok) {
+      setShowForm(false);
+      await loadData();
     }
-    setShowForm(false);
-    loadData();
   }
 
   async function toggleAutoTransfer(batch: RearingBatch, e: React.MouseEvent) {
     e.preventDefault();
     e.stopPropagation();
     if (!batch.id) return;
-    await db.rearingBatches.update(batch.id, {
-      autoTransferToProduction: batch.autoTransferToProduction === false,
-    });
-    loadData();
+    const nextVal = batch.autoTransferToProduction === false;
+    const ok = await runAction(
+      () => db.rearingBatches.update(batch.id!, { autoTransferToProduction: nextVal }),
+      {
+        successMessage: nextVal ? 'تم تفعيل النقل التلقائي' : 'تم إيقاف النقل التلقائي',
+        errorMessage: 'تعذر تحديث إعداد النقل التلقائي',
+      }
+    );
+    if (ok) await loadData();
   }
 
   async function confirmTransfer() {
     if (!transferBatch || !transferBatch.id) return;
-    await transferRearingBatchToProduction(transferBatch);
-    setTransferBatch(null);
-    loadData();
+    const ok = await runAction(
+      () => transferRearingBatchToProduction(transferBatch),
+      { successMessage: 'تم نقل الدفعة إلى قطيع الإنتاج بنجاح', errorMessage: 'تعذر نقل الدفعة للإنتاج' }
+    );
+    if (ok) {
+      setTransferBatch(null);
+      await loadData();
+    }
   }
 
   function promptDelete(batchId: number, e: React.MouseEvent) {
@@ -191,12 +213,18 @@ export default function RearingListPage() {
   }
 
   async function confirmDelete() {
-    if (deleteTargetId) {
-      // حذف الدفعة وسجلاتها الأسبوعية المرتبطة بها
-      await db.rearingBatches.delete(deleteTargetId);
-      await db.rearingWeeklyLogs.where('rearingBatchId').equals(deleteTargetId).delete();
+    if (!deleteTargetId) return;
+    const targetId = deleteTargetId;
+    const ok = await runAction(
+      async () => {
+        await db.rearingBatches.delete(targetId);
+        await db.rearingWeeklyLogs.where('rearingBatchId').equals(targetId).delete();
+      },
+      { successMessage: 'تم حذف دفعة التربية', errorMessage: 'تعذر حذف دفعة التربية' }
+    );
+    if (ok) {
       setDeleteTargetId(null);
-      loadData();
+      await loadData();
     }
   }
 
@@ -488,6 +516,7 @@ export default function RearingListPage() {
         confirmLabel="تأكيد النقل للإنتاج 🚚"
         confirmColor="blue"
       />
+      <ToastBanner toast={toast} onClose={dismissToast} />
     </AppShell>
   );
 }

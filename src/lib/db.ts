@@ -30,13 +30,29 @@ import type {
 } from './types';
 import { db as localDexieDb } from './db-local';
 import { logSystemEvent } from './logger';
+import { DEFAULT_SETTINGS } from './constants';
+import { extractErrorMessage } from './error-utils';
 
-class UnauthorizedError extends Error {
+export { DEFAULT_SETTINGS, extractErrorMessage };
+
+export class UnauthorizedError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'UnauthorizedError';
   }
 }
+
+export class ApiHttpError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiHttpError';
+    this.status = status;
+  }
+}
+
+export { extractErrorMessage as extractUserErrorMessage } from './error-utils';
 
 async function fetchApi<T>(resource: string, options?: RequestInit): Promise<T> {
   const res = await fetch(`/api/db?resource=${resource}`, {
@@ -46,6 +62,7 @@ async function fetchApi<T>(resource: string, options?: RequestInit): Promise<T> 
       ...options?.headers,
     },
   });
+
   if (res.status === 401) {
     void clearLocalOfflineCache();
     if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
@@ -54,12 +71,15 @@ async function fetchApi<T>(resource: string, options?: RequestInit): Promise<T> 
     }
     throw new UnauthorizedError('غير مصرح — يرجى تسجيل الدخول أولاً');
   }
+
   if (!res.ok) {
-    let errDetail = res.statusText;
+    let errDetail = res.statusText || `HTTP ${res.status}`;
     try {
-      const body = await res.json();
+      const body = (await res.json()) as { error?: string };
       if (body?.error) errDetail = body.error;
-    } catch { }
+    } catch (parseErr) {
+      console.warn(`Non-JSON API error response for ${resource}:`, parseErr);
+    }
     if (!resource.startsWith('systemLogs')) {
       logSystemEvent({
         level: 'error',
@@ -68,8 +88,9 @@ async function fetchApi<T>(resource: string, options?: RequestInit): Promise<T> 
         details: errDetail,
       });
     }
-    throw new Error(`API Error: ${errDetail}`);
+    throw new ApiHttpError(errDetail, res.status);
   }
+
   return res.json();
 }
 
@@ -101,14 +122,40 @@ interface DexieTableLike<T> {
   toCollection?: () => { first: () => Promise<T | undefined> };
 }
 
-function createTableHandler<T extends { id?: number }>(resource: string, localTable: DexieTableLike<T>) {
+function createNoopLocalTable<T>(): DexieTableLike<T> {
+  return {
+    toArray: async () => [],
+    get: async () => undefined,
+    add: async () => 0,
+    update: async () => undefined,
+    delete: async () => undefined,
+    clear: async () => undefined,
+    count: async () => 0,
+  };
+}
+
+function canFallbackOfflineRead(err: unknown, hasLocalBackup: boolean): boolean {
+  if (!hasLocalBackup) return false;
+  return !(err instanceof UnauthorizedError) && !(err instanceof ApiHttpError);
+}
+
+function createTableHandler<T extends { id?: number }>(
+  resource: string,
+  localTable?: DexieTableLike<T>
+) {
+  const hasLocalBackup = Boolean(localTable);
+  const fallbackTable = localTable ?? createNoopLocalTable<T>();
+
   return {
     toArray: async (): Promise<T[]> => {
       try {
         return await fetchApi<T[]>(resource);
       } catch (err) {
         if (err instanceof UnauthorizedError) return [];
-        return await localTable.toArray();
+        if (canFallbackOfflineRead(err, hasLocalBackup)) {
+          return await fallbackTable.toArray();
+        }
+        throw err;
       }
     },
     get: async (id: number | string): Promise<T | undefined> => {
@@ -120,59 +167,40 @@ function createTableHandler<T extends { id?: number }>(resource: string, localTa
         });
       } catch (err) {
         if (err instanceof UnauthorizedError) return undefined;
-        return localTable.get ? await localTable.get(id as never) : undefined;
+        if (canFallbackOfflineRead(err, hasLocalBackup) && fallbackTable.get) {
+          return await fallbackTable.get(id as never);
+        }
+        throw err;
       }
     },
     add: async (data: TableRecordInput<T>): Promise<number> => {
-      try {
-        const created = await fetchApi<T>(resource, {
-          method: 'POST',
-          body: JSON.stringify(data),
-        });
-        return created.id ?? 0;
-      } catch (err) {
-        if (err instanceof UnauthorizedError) throw err;
-        return localTable.add ? Number(await localTable.add(data as never)) || 0 : 0;
-      }
+      const created = await fetchApi<T>(resource, {
+        method: 'POST',
+        body: JSON.stringify(data),
+      });
+      return created.id ?? 0;
     },
     bulkAdd: async (dataArr: Array<TableRecordInput<T>>): Promise<unknown> => {
       for (const item of dataArr) {
         await fetchApi(resource, {
           method: 'POST',
           body: JSON.stringify(item),
-        }).catch((err) => {
-          if (err instanceof UnauthorizedError) throw err;
         });
       }
-      return localTable.bulkAdd ? localTable.bulkAdd(dataArr as never[]).catch(() => { }) : undefined;
+      return undefined;
     },
     update: async (id: number | undefined, data: TableRecordInput<T>): Promise<unknown> => {
-      if (id === undefined) return;
-      try {
-        return await fetchApi(`${resource}&id=${id}`, {
-          method: 'PUT',
-          body: JSON.stringify(data),
-        });
-      } catch (err) {
-        if (err instanceof UnauthorizedError) throw err;
-        return localTable.update ? await localTable.update(id as never, data as never) : undefined;
-      }
+      if (id === undefined) return undefined;
+      return await fetchApi(`${resource}&id=${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(data),
+      });
     },
     delete: async (id: number): Promise<unknown> => {
-      try {
-        return await fetchApi(`${resource}&id=${id}`, { method: 'DELETE' });
-      } catch (err) {
-        if (err instanceof UnauthorizedError) throw err;
-        return localTable.delete ? await localTable.delete(id as never) : undefined;
-      }
+      return await fetchApi(`${resource}&id=${id}`, { method: 'DELETE' });
     },
     clear: async (): Promise<unknown> => {
-      try {
-        await fetchApi(`${resource}&clear=true`, { method: 'DELETE' });
-      } catch (err) {
-        if (err instanceof UnauthorizedError) throw err;
-      }
-      return localTable.clear ? localTable.clear() : Promise.resolve();
+      return await fetchApi(`${resource}&clear=true`, { method: 'DELETE' });
     },
     count: async (): Promise<number> => {
       try {
@@ -180,7 +208,10 @@ function createTableHandler<T extends { id?: number }>(resource: string, localTa
         return all.length;
       } catch (err) {
         if (err instanceof UnauthorizedError) return 0;
-        return await localTable.count();
+        if (canFallbackOfflineRead(err, hasLocalBackup)) {
+          return await fallbackTable.count();
+        }
+        throw err;
       }
     },
     orderBy: (key: string) => ({
@@ -195,7 +226,10 @@ function createTableHandler<T extends { id?: number }>(resource: string, localTa
             });
           } catch (err) {
             if (err instanceof UnauthorizedError) return [];
-            return localTable.orderBy ? await localTable.orderBy(key).reverse().toArray() : [];
+            if (canFallbackOfflineRead(err, hasLocalBackup) && fallbackTable.orderBy) {
+              return await fallbackTable.orderBy(key).reverse().toArray();
+            }
+            throw err;
           }
         },
       }),
@@ -209,7 +243,10 @@ function createTableHandler<T extends { id?: number }>(resource: string, localTa
           });
         } catch (err) {
           if (err instanceof UnauthorizedError) return [];
-          return localTable.orderBy ? await localTable.orderBy(key).toArray() : [];
+          if (canFallbackOfflineRead(err, hasLocalBackup) && fallbackTable.orderBy) {
+            return await fallbackTable.orderBy(key).toArray();
+          }
+          throw err;
         }
       },
     }),
@@ -220,15 +257,17 @@ function createTableHandler<T extends { id?: number }>(resource: string, localTa
             return await fetchApi<T[]>(`${resource}&${key}=${val}`);
           } catch (err) {
             if (err instanceof UnauthorizedError) return [];
-            return localTable.where ? await localTable.where(key).equals(val as never).sortBy(sortKey) : [];
+            if (canFallbackOfflineRead(err, hasLocalBackup) && fallbackTable.where) {
+              return await fallbackTable.where(key).equals(val as never).sortBy(sortKey);
+            }
+            throw err;
           }
         },
         delete: async (): Promise<unknown> => {
-          try {
-            return localTable.where ? await localTable.where(key).equals(val as never).delete() : undefined;
-          } catch {
-            return undefined;
+          if (fallbackTable.where) {
+            return await fallbackTable.where(key).equals(val as never).delete();
           }
+          return undefined;
         },
       }),
     }),
@@ -239,7 +278,10 @@ function createTableHandler<T extends { id?: number }>(resource: string, localTa
           return Array.isArray(res) ? res[0] : res;
         } catch (err) {
           if (err instanceof UnauthorizedError) return undefined;
-          return localTable.toCollection ? await localTable.toCollection().first() : undefined;
+          if (canFallbackOfflineRead(err, hasLocalBackup) && fallbackTable.toCollection) {
+            return await fallbackTable.toCollection().first();
+          }
+          throw err;
         }
       },
     }),
@@ -254,152 +296,33 @@ export const db = {
   dailyProduction: createTableHandler<DailyProduction>('dailyProduction', localDexieDb.dailyProduction),
   sales: createTableHandler<Sale>('sales', localDexieDb.sales),
   expenses: createTableHandler<Expense>('expenses', localDexieDb.expenses),
-  flockGroups: createTableHandler<FlockGroup>('flockGroups', {
-    toArray: async () => [],
-    get: async () => undefined,
-    add: async () => 1,
-    update: async () => { },
-    delete: async () => { },
-    clear: async () => { },
-    count: async () => 0,
-  }),
-  investors: createTableHandler<Investor>('investors', {
-    toArray: async () => [],
-    get: async () => undefined,
-    add: async () => 1,
-    update: async () => { },
-    delete: async () => { },
-    clear: async () => { },
-    count: async () => 0,
-  }),
-  valuationItems: createTableHandler<ValuationItem>('valuationItems', {
-    toArray: async () => [],
-    get: async () => undefined,
-    add: async () => 1,
-    update: async () => { },
-    delete: async () => { },
-    clear: async () => { },
-    count: async () => 0,
-  }),
+  flockGroups: createTableHandler<FlockGroup>('flockGroups'),
+  investors: createTableHandler<Investor>('investors'),
+  valuationItems: createTableHandler<ValuationItem>('valuationItems'),
   expansionPlans: createTableHandler<ExpansionPlan>('expansionPlans', localDexieDb.expansionPlans),
   expansionPlanMonths: createTableHandler<ExpansionPlanMonth>('expansionPlanMonths', localDexieDb.expansionPlanMonths),
-  cooperativeProfile: createTableHandler<CooperativeProfile>('cooperativeProfile', {
-    toArray: async () => [],
-    get: async () => undefined,
-    add: async () => 1,
-    update: async () => { },
-    delete: async () => { },
-    clear: async () => { },
-    count: async () => 0,
-  }),
-  cooperativeMembers: createTableHandler<CooperativeMember>('cooperativeMembers', {
-    toArray: async () => [],
-    get: async () => undefined,
-    add: async () => 1,
-    update: async () => { },
-    delete: async () => { },
-    clear: async () => { },
-    count: async () => 0,
-  }),
-  cooperativeTransactions: createTableHandler<CooperativeTransaction>('cooperativeTransactions', {
-    toArray: async () => [],
-    get: async () => undefined,
-    add: async () => 1,
-    update: async () => { },
-    delete: async () => { },
-    clear: async () => { },
-    count: async () => 0,
-  }),
-  cooperativeMeetings: createTableHandler<CooperativeMeeting>('cooperativeMeetings', {
-    toArray: async () => [],
-    get: async () => undefined,
-    add: async () => 1,
-    update: async () => { },
-    delete: async () => { },
-    clear: async () => { },
-    count: async () => 0,
-  }),
-  customers: createTableHandler<Customer>('customers', {
-    toArray: async () => [],
-    get: async () => undefined,
-    add: async () => 1,
-    update: async () => { },
-    delete: async () => { },
-    clear: async () => { },
-    count: async () => 0,
-  }),
-  debtPayments: createTableHandler<DebtPayment>('debtPayments', {
-    toArray: async () => [],
-    get: async () => undefined,
-    add: async () => 1,
-    update: async () => { },
-    delete: async () => { },
-    clear: async () => { },
-    count: async () => 0,
-  }),
-  payableDebts: createTableHandler<PayableDebt>('payableDebts', {
-    toArray: async () => [],
-    get: async () => undefined,
-    add: async () => 1,
-    update: async () => { },
-    delete: async () => { },
-    clear: async () => { },
-    count: async () => 0,
-  }),
-  payablePayments: createTableHandler<PayablePayment>('payablePayments', {
-    toArray: async () => [],
-    get: async () => undefined,
-    add: async () => 1,
-    update: async () => { },
-    delete: async () => { },
-    clear: async () => { },
-    count: async () => 0,
-  }),
-  feedMovements: createTableHandler<FeedMovement>('feedMovements', {
-    toArray: async () => [],
-    get: async () => undefined,
-    add: async () => 1,
-    update: async () => { },
-    delete: async () => { },
-    clear: async () => { },
-    count: async () => 0,
-  }),
-  systemLogs: createTableHandler<SystemLog>('systemLogs', {
-    toArray: async () => [],
-    get: async () => undefined,
-    add: async () => 1,
-    update: async () => { },
-    delete: async () => { },
-    clear: async () => { },
-    count: async () => 0,
-  }),
-  flockMovements: createTableHandler<FlockMovement>('flockMovements', {
-    toArray: async () => [],
-    get: async () => undefined,
-    add: async () => 1,
-    update: async () => { },
-    delete: async () => { },
-    clear: async () => { },
-    count: async () => 0,
-  }),
-  vaccinationRecords: createTableHandler<VaccinationRecord>('vaccinationRecords', {
-    toArray: async () => [],
-    get: async () => undefined,
-    add: async () => 1,
-    update: async () => { },
-    delete: async () => { },
-    clear: async () => { },
-    count: async () => 0,
-  }),
+  cooperativeProfile: createTableHandler<CooperativeProfile>('cooperativeProfile'),
+  cooperativeMembers: createTableHandler<CooperativeMember>('cooperativeMembers'),
+  cooperativeTransactions: createTableHandler<CooperativeTransaction>('cooperativeTransactions'),
+  cooperativeMeetings: createTableHandler<CooperativeMeeting>('cooperativeMeetings'),
+  customers: createTableHandler<Customer>('customers'),
+  debtPayments: createTableHandler<DebtPayment>('debtPayments'),
+  payableDebts: createTableHandler<PayableDebt>('payableDebts'),
+  payablePayments: createTableHandler<PayablePayment>('payablePayments'),
+  feedMovements: createTableHandler<FeedMovement>('feedMovements'),
+  systemLogs: createTableHandler<SystemLog>('systemLogs'),
+  flockMovements: createTableHandler<FlockMovement>('flockMovements'),
+  vaccinationRecords: createTableHandler<VaccinationRecord>('vaccinationRecords'),
   alerts: localDexieDb.alerts,
 };
 
-import { DEFAULT_SETTINGS } from './constants';
-export { DEFAULT_SETTINGS };
-
 export async function getSettings(): Promise<Settings> {
-  const s = await db.settings.toCollection().first();
-  if (s) return s;
+  try {
+    const s = await db.settings.toCollection().first();
+    if (s) return s;
+  } catch (err) {
+    console.warn('Failed to fetch settings, falling back to defaults:', err);
+  }
   return DEFAULT_SETTINGS;
 }
 
@@ -425,9 +348,13 @@ export async function clearLocalOfflineCache(): Promise<void> {
       localDexieDb.expansionPlanMonths.clear(),
       localDexieDb.alerts.clear(),
     ]);
-  } catch {}
+  } catch (err) {
+    console.warn('Failed clearing Dexie offline cache:', err);
+  }
   try {
     localStorage.removeItem('dismissed_farm_alerts');
     localStorage.removeItem('farm_local_system_logs');
-  } catch {}
+  } catch (err) {
+    console.warn('Failed clearing alert/log keys from localStorage:', err);
+  }
 }

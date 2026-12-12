@@ -106,7 +106,8 @@ async function queryOptionalLlm(
     };
     const text = json?.choices?.[0]?.message?.content?.trim();
     return text ? { text, engine: 'openai' } : null;
-  } catch {
+  } catch (llmErr) {
+    console.warn('Optional LLM fallback to local analytics:', llmErr);
     return null;
   } finally {
     clearTimeout(timeout);

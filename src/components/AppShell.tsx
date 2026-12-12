@@ -64,7 +64,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   async function handleLogout() {
     try {
       await fetch('/api/auth/logout', { method: 'POST' });
-    } catch {}
+    } catch (err) {
+      console.warn('Logout request error:', err);
+    }
     await clearLocalOfflineCache();
     router.replace('/login');
     router.refresh();
@@ -90,7 +92,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       .then((d: { authenticated?: boolean; user?: { displayName: string; username: string; role: string } | null }) => {
         if (d?.authenticated && d.user) setCurrentUser(d.user);
       })
-      .catch(() => {});
+      .catch((err) => {
+        console.warn('Auth status check failed in AppShell:', err);
+      });
 
     // التقاط الأخطاء غير المتوقعة في المتصفح وتسجيلها في Logs تلقائياً
     function onWindowError(event: ErrorEvent) {
@@ -128,7 +132,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         try {
           const saved = JSON.parse(localStorage.getItem('dismissed_farm_alerts') || '[]');
           if (Array.isArray(saved)) setDismissedIds(saved);
-        } catch {}
+        } catch (storageErr) {
+          console.warn('Failed to read dismissed alerts:', storageErr);
+        }
         setAlerts(list);
       } catch (err) {
         console.error('Error loading alerts:', err);
@@ -157,14 +163,18 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     setDismissedIds(next);
     try {
       localStorage.setItem('dismissed_farm_alerts', JSON.stringify(next));
-    } catch {}
+    } catch (err) {
+      console.warn('Failed to save dismissed alerts:', err);
+    }
   }
 
   function clearDismissed() {
     setDismissedIds([]);
     try {
       localStorage.removeItem('dismissed_farm_alerts');
-    } catch {}
+    } catch (err) {
+      console.warn('Failed to clear dismissed alerts:', err);
+    }
   }
 
   const visibleAlerts = alerts.filter(a => !dismissedIds.includes(a.id));

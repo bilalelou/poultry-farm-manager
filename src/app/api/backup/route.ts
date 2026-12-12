@@ -261,7 +261,9 @@ export async function POST(request: Request) {
           details: err instanceof Error ? err.stack?.slice(0, 3000) : undefined,
         },
       });
-    } catch {}
+    } catch (logErr) {
+      console.error('Failed to persist backup import error log:', logErr);
+    }
     return NextResponse.json({ error: 'تعذر استيراد النسخة الاحتياطية' }, { status: 500 });
   }
 }

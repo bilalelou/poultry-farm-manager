@@ -2,8 +2,9 @@
 
 import { useState, useEffect } from 'react';
 import AppShell from '@/components/AppShell';
-import { Card, Badge, Modal, LoadingSpinner, ConfirmDialog } from '@/components/ui';
+import { Card, Badge, Modal, LoadingSpinner, ConfirmDialog, ToastBanner } from '@/components/ui';
 import { db } from '@/lib/db';
+import { useActionToast } from '@/lib/use-action-toast';
 import type { Investor, ValuationItem, ValuationCategory } from '@/lib/types';
 import { VALUATION_CATEGORY_LABELS } from '@/lib/types';
 import { formatCurrency, formatPercent, todayISO, cn } from '@/lib/utils';
@@ -33,6 +34,7 @@ export default function InvestorsPage() {
   const [showInvestorModal, setShowInvestorModal] = useState(false);
   const [editingInvestorId, setEditingInvestorId] = useState<number | null>(null);
   const [deleteInvestorId, setDeleteInvestorId] = useState<number | null>(null);
+  const { toast, dismissToast, runAction } = useActionToast();
 
   const [showValuationModal, setShowValuationModal] = useState(false);
   const [editingValuationId, setEditingValuationId] = useState<number | null>(null);
@@ -146,20 +148,32 @@ export default function InvestorsPage() {
 
   async function saveInvestor() {
     if (!investorForm.name.trim()) return;
-    if (editingInvestorId) {
-      await db.investors.update(editingInvestorId, investorForm);
-    } else {
-      await db.investors.add(investorForm);
+    const ok = await runAction(
+      () =>
+        editingInvestorId
+          ? db.investors.update(editingInvestorId, investorForm)
+          : db.investors.add(investorForm),
+      {
+        successMessage: editingInvestorId ? 'تم تحديث بيانات المستثمر' : 'تمت إضافة المستثمر بنجاح',
+        errorMessage: 'تعذر حفظ بيانات المستثمر',
+      }
+    );
+    if (ok) {
+      setShowInvestorModal(false);
+      await loadData();
     }
-    setShowInvestorModal(false);
-    loadData();
   }
 
   async function confirmDeleteInvestor() {
-    if (deleteInvestorId) {
-      await db.investors.delete(deleteInvestorId);
+    if (!deleteInvestorId) return;
+    const idToDelete = deleteInvestorId;
+    const ok = await runAction(
+      () => db.investors.delete(idToDelete),
+      { successMessage: 'تم حذف المستثمر', errorMessage: 'تعذر حذف المستثمر' }
+    );
+    if (ok) {
       setDeleteInvestorId(null);
-      loadData();
+      await loadData();
     }
   }
 
@@ -196,20 +210,32 @@ export default function InvestorsPage() {
       ...valForm,
       totalValue: valForm.quantity * valForm.unitValue,
     };
-    if (editingValuationId) {
-      await db.valuationItems.update(editingValuationId, dataToSave);
-    } else {
-      await db.valuationItems.add(dataToSave);
+    const ok = await runAction(
+      () =>
+        editingValuationId
+          ? db.valuationItems.update(editingValuationId, dataToSave)
+          : db.valuationItems.add(dataToSave),
+      {
+        successMessage: editingValuationId ? 'تم تحديث بيانات الأصل' : 'تمت إضافة الأصل للتقييم',
+        errorMessage: 'تعذر حفظ الأصل',
+      }
+    );
+    if (ok) {
+      setShowValuationModal(false);
+      await loadData();
     }
-    setShowValuationModal(false);
-    loadData();
   }
 
   async function confirmDeleteValuation() {
-    if (deleteValuationId) {
-      await db.valuationItems.delete(deleteValuationId);
+    if (!deleteValuationId) return;
+    const idToDelete = deleteValuationId;
+    const ok = await runAction(
+      () => db.valuationItems.delete(idToDelete),
+      { successMessage: 'تم حذف الأصل من التقييم', errorMessage: 'تعذر حذف الأصل' }
+    );
+    if (ok) {
       setDeleteValuationId(null);
-      loadData();
+      await loadData();
     }
   }
 
@@ -760,6 +786,7 @@ export default function InvestorsPage() {
         confirmLabel="حذف"
         confirmColor="red"
       />
+      <ToastBanner toast={toast} onClose={dismissToast} />
     </AppShell>
   );
 }

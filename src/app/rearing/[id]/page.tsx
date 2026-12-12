@@ -4,9 +4,10 @@ import { useState, useEffect, useCallback, use } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import AppShell from '@/components/AppShell';
-import { Card, Badge, Modal, LoadingSpinner, ConfirmDialog } from '@/components/ui';
+import { Card, Badge, Modal, LoadingSpinner, ConfirmDialog, ToastBanner } from '@/components/ui';
 import VaccinationScheduleCard from '@/components/VaccinationScheduleCard';
 import { db, getSettings } from '@/lib/db';
+import { useActionToast } from '@/lib/use-action-toast';
 import { transferRearingBatchToProduction } from '@/lib/transfer-helpers';
 import { resolveLinkedVaccinationTargets } from '@/lib/vaccination-helpers';
 import type {
@@ -32,6 +33,7 @@ export default function RearingDetailPage({ params }: { params: Promise<{ id: st
   const [loading, setLoading] = useState(true);
   const [showLogForm, setShowLogForm] = useState(false);
   const [showTransfer, setShowTransfer] = useState(false);
+  const { toast, busy, dismissToast, runAction } = useActionToast();
 
   const [logForm, setLogForm] = useState({
     weeklyMortality: 0, feedConsumed: 0, feedCost: 0,
@@ -89,9 +91,14 @@ export default function RearingDetailPage({ params }: { params: Promise<{ id: st
 
   useEffect(() => {
     let active = true;
-    fetchSnapshot().then((snap) => {
-      if (active) applySnapshot(snap);
-    });
+    fetchSnapshot()
+      .then((snap) => {
+        if (active) applySnapshot(snap);
+      })
+      .catch((err) => {
+        console.error('Error loading rearing batch detail:', err);
+        if (active) setLoading(false);
+      });
     return () => {
       active = false;
     };
@@ -108,40 +115,52 @@ export default function RearingDetailPage({ params }: { params: Promise<{ id: st
     const cumMortRate = ((batch.initialChickCount - remaining - totalMalesSold) / batch.initialChickCount) * 100;
     const totalWeeklyCost = logForm.feedCost + logForm.heatingCost + logForm.lightingCost + logForm.beddingCost + logForm.vaccinationCost + logForm.medicineCost + logForm.otherCosts;
 
-    await db.rearingWeeklyLogs.add({
-      rearingBatchId: batch.id,
-      weekNumber: nextWeek,
-      feedPhase,
-      remainingCount: remaining,
-      weeklyMortality: logForm.weeklyMortality,
-      cumulativeMortalityRate: Math.round(cumMortRate * 10) / 10,
-      feedConsumed: logForm.feedConsumed,
-      feedCost: logForm.feedCost,
-      heatingCost: logForm.heatingCost,
-      lightingCost: logForm.lightingCost,
-      beddingCost: logForm.beddingCost,
-      vaccinationCost: logForm.vaccinationCost,
-      medicineCost: logForm.medicineCost,
-      otherCosts: logForm.otherCosts,
-      totalWeeklyCost,
-      malesSold: logForm.malesSold,
-      malesSaleValue: logForm.malesSaleValue,
-    });
+    const ok = await runAction(
+      async () => {
+        await db.rearingWeeklyLogs.add({
+          rearingBatchId: batch.id!,
+          weekNumber: nextWeek,
+          feedPhase,
+          remainingCount: remaining,
+          weeklyMortality: logForm.weeklyMortality,
+          cumulativeMortalityRate: Math.round(cumMortRate * 10) / 10,
+          feedConsumed: logForm.feedConsumed,
+          feedCost: logForm.feedCost,
+          heatingCost: logForm.heatingCost,
+          lightingCost: logForm.lightingCost,
+          beddingCost: logForm.beddingCost,
+          vaccinationCost: logForm.vaccinationCost,
+          medicineCost: logForm.medicineCost,
+          otherCosts: logForm.otherCosts,
+          totalWeeklyCost,
+          malesSold: logForm.malesSold,
+          malesSaleValue: logForm.malesSaleValue,
+        });
 
-    if (nextWeek >= 20) {
-      await db.rearingBatches.update(batch.id, { status: 'completed' });
+        if (nextWeek >= 20) {
+          await db.rearingBatches.update(batch.id!, { status: 'completed' });
+        }
+      },
+      { successMessage: `تم حفظ سجل الأسبوع ${nextWeek}`, errorMessage: 'تعذر حفظ السجل الأسبوعي' }
+    );
+
+    if (ok) {
+      setShowLogForm(false);
+      setLogForm({ weeklyMortality: 0, feedConsumed: 0, feedCost: 0, heatingCost: 0, lightingCost: 10, beddingCost: 0, vaccinationCost: 0, medicineCost: 0, otherCosts: 0, malesSold: 0, malesSaleValue: 0 });
+      await loadData();
     }
-
-    setShowLogForm(false);
-    setLogForm({ weeklyMortality: 0, feedConsumed: 0, feedCost: 0, heatingCost: 0, lightingCost: 10, beddingCost: 0, vaccinationCost: 0, medicineCost: 0, otherCosts: 0, malesSold: 0, malesSaleValue: 0 });
-    loadData();
   }
 
   async function transferToProduction() {
     if (!batch?.id) return;
-    await transferRearingBatchToProduction(batch, finalRemaining);
-    setShowTransfer(false);
-    router.push('/production');
+    const ok = await runAction(
+      () => transferRearingBatchToProduction(batch, finalRemaining),
+      { successMessage: 'تم نقل الدفعة إلى قطيع الإنتاج', errorMessage: 'تعذر نقل الدفعة للإنتاج' }
+    );
+    if (ok) {
+      setShowTransfer(false);
+      router.push('/production');
+    }
   }
 
   if (loading) return <AppShell><LoadingSpinner /></AppShell>;
@@ -411,12 +430,13 @@ export default function RearingDetailPage({ params }: { params: Promise<{ id: st
             </div>
           </div>
         </div>
-        <button onClick={saveWeeklyLog} className="mt-5 w-full py-3 bg-blue-600 text-white rounded-xl font-bold hover:bg-blue-700 transition">
-          حفظ سجل الأسبوع {nextWeek}
+        <button onClick={saveWeeklyLog} disabled={busy} className="mt-5 w-full py-3 bg-blue-600 text-white rounded-xl font-bold hover:bg-blue-700 disabled:opacity-50 transition">
+          {busy ? 'جاري الحفظ...' : `حفظ سجل الأسبوع ${nextWeek}`}
         </button>
       </Modal>
 
       <ConfirmDialog isOpen={showTransfer} onClose={() => setShowTransfer(false)} onConfirm={transferToProduction} title="تأكيد النقل" message={`سيتم نقل ${finalFemales} أنثى سليمة إلى القطيع البياض وتحديث القطيع العام وقيمة المشروع تلقائياً (مع عزل ${batch.malesCount || 0} ذكور). هل تريد المتابعة؟`} confirmLabel="نقل" />
+      <ToastBanner toast={toast} onClose={dismissToast} />
     </AppShell>
   );
 }

@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react';
 import AppShell from '@/components/AppShell';
 import { Card, Badge, Modal, LoadingSpinner, ConfirmDialog } from '@/components/ui';
-import { db, getSettings } from '@/lib/db';
+import { db, getSettings, extractUserErrorMessage } from '@/lib/db';
 import type {
   CooperativeProfile,
   CooperativeMember,
@@ -282,21 +282,32 @@ export default function CooperativePage() {
 
   async function saveMember() {
     if (!memberForm.fullName.trim()) return;
-    if (editingMemberId) {
-      await db.cooperativeMembers.update(editingMemberId, memberForm);
-    } else {
-      await db.cooperativeMembers.add(memberForm);
+    try {
+      if (editingMemberId) {
+        await db.cooperativeMembers.update(editingMemberId, memberForm);
+      } else {
+        await db.cooperativeMembers.add(memberForm);
+      }
+      setShowMemberModal(false);
+      await loadAll();
+      showToast(editingMemberId ? '✅ تم تحديث بيانات المنخرط' : '✅ تمت إضافة المنخرط للتعاونية');
+    } catch (err) {
+      console.error(err);
+      showToast(`❌ ${extractUserErrorMessage(err, 'تعذر حفظ بيانات المنخرط')}`);
     }
-    setShowMemberModal(false);
-    await loadAll();
-    showToast(editingMemberId ? '✅ تم تحديث بيانات المنخرط' : '✅ تمت إضافة المنخرط للتعاونية');
   }
 
   async function confirmDeleteMember() {
-    if (deleteMemberId) {
+    if (!deleteMemberId) return;
+    try {
       await db.cooperativeMembers.delete(deleteMemberId);
       setDeleteMemberId(null);
-      loadAll();
+      await loadAll();
+      showToast('✅ تم حذف المنخرط من اللائحة');
+    } catch (err) {
+      console.error(err);
+      setDeleteMemberId(null);
+      showToast(`❌ ${extractUserErrorMessage(err, 'تعذر حذف المنخرط')}`);
     }
   }
 
@@ -348,39 +359,55 @@ export default function CooperativePage() {
       description: txForm.description,
       notes: txForm.notes,
     };
-    if (editingTxId) {
-      await db.cooperativeTransactions.update(editingTxId, payload);
-    } else {
-      await db.cooperativeTransactions.add(payload);
+    try {
+      if (editingTxId) {
+        await db.cooperativeTransactions.update(editingTxId, payload);
+      } else {
+        await db.cooperativeTransactions.add(payload);
+      }
+      setShowTxModal(false);
+      await loadAll();
+      showToast('✅ تم تسجيل الحركة المالية في صندوق التعاونية');
+    } catch (err) {
+      console.error(err);
+      showToast(`❌ ${extractUserErrorMessage(err, 'تعذر تسجيل الحركة المالية')}`);
     }
-    setShowTxModal(false);
-    await loadAll();
-    showToast('✅ تم تسجيل الحركة المالية في صندوق التعاونية');
   }
 
   async function recordSurplusDistributionTx() {
     if (netDistributableSurplus <= 0 || activeMembers.length === 0) return;
-    await db.cooperativeTransactions.add({
-      date: todayISO(),
-      type: 'profit_distribution',
-      category: 'shares',
-      memberId: null,
-      memberName: `${activeMembers.length} منخرطين`,
-      amount: Math.round(netDistributableSurplus * 100) / 100,
-      paymentMethod: 'cash',
-      referenceNo: `DIST-${todayISO().replaceAll('-', '')}`,
-      description: `توزيع الفائض الصافي على ${activeMembers.length} منخرطين (بعد خصم ${profile.legalReserveRate}% احتياطي قانوني)`,
-      notes: `إجمالي الفائض: ${surplusToDistribute} ${sym} | الاحتياطي القانوني: ${legalReserveAmount.toFixed(2)} ${sym}`,
-    });
-    await loadAll();
-    showToast('✅ تم قيد عملية توزيع الفائض في سجل الصندوق');
+    try {
+      await db.cooperativeTransactions.add({
+        date: todayISO(),
+        type: 'profit_distribution',
+        category: 'shares',
+        memberId: null,
+        memberName: `${activeMembers.length} منخرطين`,
+        amount: Math.round(netDistributableSurplus * 100) / 100,
+        paymentMethod: 'cash',
+        referenceNo: `DIST-${todayISO().replaceAll('-', '')}`,
+        description: `توزيع الفائض الصافي على ${activeMembers.length} منخرطين (بعد خصم ${profile.legalReserveRate}% احتياطي قانوني)`,
+        notes: `إجمالي الفائض: ${surplusToDistribute} ${sym} | الاحتياطي القانوني: ${legalReserveAmount.toFixed(2)} ${sym}`,
+      });
+      await loadAll();
+      showToast('✅ تم قيد عملية توزيع الفائض في سجل الصندوق');
+    } catch (err) {
+      console.error(err);
+      showToast(`❌ ${extractUserErrorMessage(err, 'تعذر تسجيل عملية توزيع الفائض')}`);
+    }
   }
 
   async function confirmDeleteTx() {
-    if (deleteTxId) {
+    if (!deleteTxId) return;
+    try {
       await db.cooperativeTransactions.delete(deleteTxId);
       setDeleteTxId(null);
-      loadAll();
+      await loadAll();
+      showToast('✅ تم حذف الحركة المالية');
+    } catch (err) {
+      console.error(err);
+      setDeleteTxId(null);
+      showToast(`❌ ${extractUserErrorMessage(err, 'تعذر حذف الحركة المالية')}`);
     }
   }
 
@@ -417,21 +444,32 @@ export default function CooperativePage() {
 
   async function saveMeeting() {
     if (!meetingForm.title.trim()) return;
-    if (editingMeetingId) {
-      await db.cooperativeMeetings.update(editingMeetingId, meetingForm);
-    } else {
-      await db.cooperativeMeetings.add(meetingForm);
+    try {
+      if (editingMeetingId) {
+        await db.cooperativeMeetings.update(editingMeetingId, meetingForm);
+      } else {
+        await db.cooperativeMeetings.add(meetingForm);
+      }
+      setShowMeetingModal(false);
+      await loadAll();
+      showToast('✅ تم حفظ محضر الاجتماع بنجاح');
+    } catch (err) {
+      console.error(err);
+      showToast(`❌ ${extractUserErrorMessage(err, 'تعذر حفظ محضر الاجتماع')}`);
     }
-    setShowMeetingModal(false);
-    await loadAll();
-    showToast('✅ تم حفظ محضر الاجتماع بنجاح');
   }
 
   async function confirmDeleteMeeting() {
-    if (deleteMeetingId) {
+    if (!deleteMeetingId) return;
+    try {
       await db.cooperativeMeetings.delete(deleteMeetingId);
       setDeleteMeetingId(null);
-      loadAll();
+      await loadAll();
+      showToast('✅ تم حذف محضر الاجتماع');
+    } catch (err) {
+      console.error(err);
+      setDeleteMeetingId(null);
+      showToast(`❌ ${extractUserErrorMessage(err, 'تعذر حذف المحضر')}`);
     }
   }
 

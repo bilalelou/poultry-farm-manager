@@ -2,8 +2,9 @@
 
 import { useState, useEffect, useSyncExternalStore } from 'react';
 import AppShell from '@/components/AppShell';
-import { Card, Badge, LoadingSpinner, ConfirmDialog } from '@/components/ui';
+import { Card, Badge, LoadingSpinner, ConfirmDialog, ToastBanner } from '@/components/ui';
 import { db, getSettings } from '@/lib/db';
+import { useActionToast } from '@/lib/use-action-toast';
 import type { Settings, ExpansionPlan, ExpansionStrategy } from '@/lib/types';
 import {
   generateStrategicExpansionPlan,
@@ -51,6 +52,7 @@ export default function ExpansionPage() {
   const [saving, setSaving] = useState(false);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [deletePlanId, setDeletePlanId] = useState<number | null>(null);
+  const { toast, dismissToast, runAction } = useActionToast();
 
   // Plan parameters
   const [planName, setPlanName] = useState('خطة الوصول إلى 5,000 د.م صافي ربح شهري (خلال سنة)');
@@ -437,14 +439,22 @@ export default function ExpansionPage() {
 
   async function confirmDeletePlan() {
     if (!deletePlanId) return;
-    await db.expansionPlans.delete(deletePlanId);
-    setDeletePlanId(null);
-    const refreshed = await db.expansionPlans.toArray();
-    setSavedPlans(refreshed);
-    if (refreshed.length > 0) {
-      selectSavedPlan(refreshed[0]);
-    } else if (baseline) {
-      recalculateSmartPlan();
+    const idToDelete = deletePlanId;
+    const ok = await runAction(
+      async () => {
+        await db.expansionPlans.delete(idToDelete);
+        const refreshed = await db.expansionPlans.toArray();
+        setSavedPlans(refreshed);
+        if (refreshed.length > 0) {
+          selectSavedPlan(refreshed[0]);
+        } else if (baseline) {
+          recalculateSmartPlan();
+        }
+      },
+      { successMessage: 'تم حذف خطة التوسع بنجاح', errorMessage: 'تعذر حذف خطة التوسع' }
+    );
+    if (ok) {
+      setDeletePlanId(null);
     }
   }
 
@@ -987,6 +997,7 @@ export default function ExpansionPage() {
         confirmLabel="حذف"
         confirmColor="red"
       />
+      <ToastBanner toast={toast} onClose={dismissToast} />
     </AppShell>
   );
 }
