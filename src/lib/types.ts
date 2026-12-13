@@ -467,7 +467,12 @@ export interface FounderMemberItem {
   role: string;
 }
 
+export type CoopSectorPreset = 'poultry' | 'livestock' | 'mixed_agri';
+export type CoopGovernanceType = 'manager' | 'board';
+
 export interface CoopFoundingDocsConfig {
+  sectorPreset?: CoopSectorPreset;
+  governanceType?: CoopGovernanceType;
   coopName?: string;
   nameCertRef?: string;
   nameCertIssueDate?: string;
@@ -475,6 +480,10 @@ export interface CoopFoundingDocsConfig {
   managerName?: string;
   managerCin?: string;
   managerMandate?: string;
+  treasurerName?: string;
+  treasurerCin?: string;
+  vicePresidentName?: string;
+  vicePresidentCin?: string;
   assemblyDate?: string;
   assemblyDay?: string;
   assemblyTimeStart?: string;
@@ -688,11 +697,44 @@ export const DEFAULT_VACCINATION_SCHEDULE: VaccinationSchedule[] = [
     vaccineName: 'استقبال الكتاكيت + تحصين أولي / فيتامينات AD3E',
     vaccineType: 'وقائي + فيتامينات',
     method: 'ماء الشرب / تقطير',
-    notes: 'الأيام 1–5 لدعم المناعة وتجاوز صدمة الفقس والنقل',
+    notes: 'اليوم الأول بعد الإخراج من الفقاسة لدعم المناعة وتجاوز صدمة الفقس',
   },
-  { weekNumber: 1, dayOffset: 7, stageLabel: 'أسبوع 1', vaccineName: 'نيوكاسل + التهاب الشعب الهوائية', vaccineType: 'حي مضعف', method: 'رش أو ماء الشرب' },
-  { weekNumber: 2, dayOffset: 14, stageLabel: 'أسبوع 2', vaccineName: 'جامبورو (IBD)', vaccineType: 'حي مضعف', method: 'ماء الشرب' },
-  { weekNumber: 3, dayOffset: 21, stageLabel: 'أسبوع 3', vaccineName: 'نيوكاسل (تعزيزي)', vaccineType: 'حي مضعف', method: 'ماء الشرب' },
+  {
+    weekNumber: 1,
+    dayOffset: 5,
+    stageLabel: 'اليوم 5 (بعد 5 أيام)',
+    vaccineName: 'دواء / تحصين بيطري أول (اليوم 5)',
+    vaccineType: 'دواء وتحصين بيطري',
+    method: 'ماء الشرب',
+    notes: 'حسب تعليمات الطبيب البيطري: بعد 5 أيام من الخروج من الفقاسة',
+  },
+  {
+    weekNumber: 2,
+    dayOffset: 10,
+    stageLabel: 'اليوم 10',
+    vaccineName: 'دواء / تحصين بيطري ثانٍ (اليوم 10)',
+    vaccineType: 'دواء وتحصين بيطري',
+    method: 'ماء الشرب',
+    notes: 'حسب تعليمات الطبيب البيطري: الجرعة في اليوم العاشر',
+  },
+  {
+    weekNumber: 2,
+    dayOffset: 15,
+    stageLabel: 'اليوم 15',
+    vaccineName: 'دواء / تحصين بيطري ثالث (اليوم 15)',
+    vaccineType: 'دواء وتحصين بيطري',
+    method: 'ماء الشرب',
+    notes: 'حسب تعليمات الطبيب البيطري: الجرعة في اليوم الخامس عشر',
+  },
+  {
+    weekNumber: 3,
+    dayOffset: 21,
+    stageLabel: 'اليوم 21 (أسبوع 3)',
+    vaccineName: 'دواء / لقاح تعزيزي (اليوم 21)',
+    vaccineType: 'تحصين / دواء تعزيزي',
+    method: 'ماء الشرب',
+    notes: 'حسب تعليمات الطبيب البيطري: الجرعة في اليوم الحادي والعشرين',
+  },
   { weekNumber: 4, dayOffset: 28, stageLabel: 'أسبوع 4', vaccineName: 'جامبورو (تعزيزي)', vaccineType: 'حي مضعف', method: 'ماء الشرب' },
   { weekNumber: 6, dayOffset: 42, stageLabel: 'أسبوع 6', vaccineName: 'جدري الدجاج', vaccineType: 'حي', method: 'وخز الجناح' },
   { weekNumber: 8, dayOffset: 56, stageLabel: 'أسبوع 8', vaccineName: 'نيوكاسل (ثالث)', vaccineType: 'حي مضعف', method: 'ماء الشرب' },

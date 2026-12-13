@@ -229,6 +229,53 @@ export function getScheduleRecordMap(
   return map;
 }
 
+/**
+ * مفتاح فريد لتمييز كل مرحلة في جدول التحصينات (حتى لو تقاسمت جرعتان نفس الأسبوع مثل اليوم 10 و15)
+ */
+export function getMilestoneKey(item: VaccinationSchedule): string {
+  return `${item.weekNumber}:${item.dayOffset ?? item.weekNumber * 7}`;
+}
+
+/**
+ * مطابقة سجل التنفيذ (مكتمل أو متخطّى) مع بند محدد في الجدول دون تداخل بين الجرعات المتقاربة
+ */
+export function findScheduleMilestoneRecord(
+  filteredRecords: VaccinationRecord[],
+  item: VaccinationSchedule,
+  schedule: VaccinationSchedule[]
+): VaccinationRecord | undefined {
+  const candidates = filteredRecords.filter(
+    (r) =>
+      r.recordType === 'vaccination' &&
+      (r.status === 'completed' || r.status === 'skipped')
+  );
+
+  // مطابقة دقيقة باسم اللقاح/الدواء أولاً (تميّز بين اليوم 10 واليوم 15 في نفس الأسبوع)
+  let bestByName: VaccinationRecord | undefined;
+  for (const r of candidates) {
+    if (r.vaccineName === item.vaccineName) {
+      if (!bestByName || r.date >= bestByName.date) {
+        bestByName = r;
+      }
+    }
+  }
+  if (bestByName) return bestByName;
+
+  // بديل متوافق للخلف عند وجود بند واحد فقط في ذلك الأسبوع (مثل السجلات القديمة)
+  const sameWeekItemsCount = schedule.filter((s) => s.weekNumber === item.weekNumber).length;
+  if (sameWeekItemsCount !== 1) return undefined;
+
+  let bestByWeek: VaccinationRecord | undefined;
+  for (const r of candidates) {
+    if (r.weekNumber === item.weekNumber) {
+      if (!bestByWeek || r.date >= bestByWeek.date) {
+        bestByWeek = r;
+      }
+    }
+  }
+  return bestByWeek;
+}
+
 function diffDaysIso(fromIso: string, toIso: string): number {
   const fromMs = new Date(`${fromIso.slice(0, 10)}T00:00:00Z`).getTime();
   const toMs = new Date(`${toIso.slice(0, 10)}T00:00:00Z`).getTime();
@@ -252,7 +299,7 @@ export function buildVaccinationScheduleView(
 ): ScheduleProgressSummary {
   const schedule = options.schedule || DEFAULT_VACCINATION_SCHEDULE;
   const today = options.today || todayISO();
-  const statusMap = getScheduleRecordMap(records, {
+  const matchingRecords = filterMatchingVaccinationRecords(records, {
     rearingBatchId: options.rearingBatchId,
     flockGroupId: options.flockGroupId,
   });
@@ -265,7 +312,15 @@ export function buildVaccinationScheduleView(
     const dayOffset = item.dayOffset ?? item.weekNumber * 7;
     const scheduledDate = addDays(options.anchorDate.slice(0, 10), dayOffset);
     const daysDeltaFromToday = diffDaysIso(today, scheduledDate);
-    const rec = statusMap.get(item.weekNumber);
+    const rec = findScheduleMilestoneRecord(matchingRecords, item, schedule);
+
+    const hasExactDayOffset = typeof item.dayOffset === 'number';
+    const isDueNow = hasExactDayOffset
+      ? daysDeltaFromToday <= 0
+      : daysDeltaFromToday <= 0 || item.weekNumber <= options.liveAgeWeeks;
+    const isUpcomingSoon = hasExactDayOffset
+      ? daysDeltaFromToday > 0 && daysDeltaFromToday <= 7
+      : daysDeltaFromToday <= 7 || item.weekNumber === options.liveAgeWeeks + 1;
 
     let state: ScheduleMilestoneRow['state'] = 'scheduled';
     if (rec?.status === 'completed') {
@@ -274,10 +329,10 @@ export function buildVaccinationScheduleView(
     } else if (rec?.status === 'skipped') {
       state = 'skipped';
       skippedCount += 1;
-    } else if (daysDeltaFromToday <= 0 || item.weekNumber <= options.liveAgeWeeks) {
+    } else if (isDueNow) {
       state = 'due';
       dueCount += 1;
-    } else if (daysDeltaFromToday <= 7 || item.weekNumber === options.liveAgeWeeks + 1) {
+    } else if (isUpcomingSoon) {
       state = 'upcoming';
     }
 

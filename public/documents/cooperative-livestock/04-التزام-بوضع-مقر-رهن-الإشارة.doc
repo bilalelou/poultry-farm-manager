@@ -1,0 +1,66 @@
+﻿<html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:w='urn:schemas-microsoft-com:office:word' xmlns='http://www.w3.org/TR/REC-html40'>
+<head>
+  <meta charset='utf-8'>
+  <title>التزام بوضع مقر رهن الإشارة — تعاونية تربية المواشي</title>
+  <style>
+    @page { size: A4 portrait; margin: 12mm 13mm; }
+    @page Section1 { size: 21.0cm 29.7cm; margin: 1.2cm 1.3cm 1.2cm 1.3cm; }
+    div.Section1 { page: Section1; }
+    body {
+      font-family: 'Arial', 'Segoe UI', Tahoma, sans-serif;
+      direction: rtl;
+      text-align: right;
+      padding: 6px;
+      margin: 0;
+      line-height: 1.5;
+      color: #0f172a;
+    }
+    table { width: 100%; border-collapse: collapse; margin: 8px 0; }
+    th, td { border: 1px solid #475569; padding: 4px 6px; text-align: right; }
+    th { background-color: #1e3a8a; color: #ffffff; }
+    .layout-table, .layout-table td { border: none !important; padding: 2px 4px !important; }
+    .doc3-single-page { page-break-inside: avoid; break-inside: avoid; }
+    h1, h2, h3 { color: #1e3a8a; }
+    ul, ol { margin-right: 20px; }
+  </style>
+</head>
+<body>
+  <div class="Section1">
+    
+      <div style="font-family: 'Times New Roman', Times, Arial, Tahoma, sans-serif; direction: rtl; text-align: right; line-height: 2.1; color: #000000; background-color: #ffffff; max-width: 750px; margin: 0 auto; padding: 30px 25px;">
+        <div style="text-align: center; margin-bottom: 30px;">
+          <p style="font-size: 16px; font-weight: bold; color: #000000; margin: 0 0 10px 0;">المملكة المغربية</p>
+          <h1 style="font-size: 24px; font-weight: bold; color: #000000; margin: 10px 0; text-decoration: underline; text-underline-offset: 6px;">التزام بوضع مقر رهن الإشارة</h1>
+        </div>
+
+        <p style="font-size: 16px; font-weight: bold; color: #000000; margin-bottom: 10px;">أنا الموقع أسفله:</p>
+        
+        <div style="margin: 0 25px 22px 0; font-size: 15px; line-height: 2.2; color: #000000;">
+          <p style="margin: 5px 0;">• <strong>الاسم الكامل:</strong> [الاسم الكامل لصاحب العقار / المقر]</p>
+          <p style="margin: 5px 0;">• <strong>رقم البطاقة الوطنية للتعريف (CIN):</strong> [رقم CIN صاحب العقار]</p>
+          <p style="margin: 5px 0;">• <strong>الساكن بـ:</strong> [العنوان الشخصي لصاحب العقار]</p>
+          <p style="margin: 5px 0;">• <strong>الصفة القانونية:</strong> مالك العقار</p>
+        </div>
+
+        <p style="font-size: 15px; text-align: justify; margin-bottom: 22px; line-height: 2.15; color: #000000;">
+          أصرح وألتزم على شرفي وتحت كامل مسؤوليتي القانونية، بصفتي <strong>مالك العقار</strong> للعقار / المحل الكائن بـ: <strong>دوار الخرابشة الأندلس، عين الشقف، مولاي يعقوب، فاس</strong>، بأنني أضع هذا المحل رهن إشارة <strong>تعاونية المحبة والنماء</strong> (في طور التأسيس، شهادة التسمية ODCO رقم: <strong>2026/7332 – فاس — بتاريخ 2026/11/11</strong>)، والممثلة قانوناً من طرف رئيس مجلس إدارتها السيد <strong>عبد القادر الرحموي</strong> الحامل للبطاقة الوطنية للتعريف رقم <strong>C274791</strong>، وذلك بصفة <strong>مجانية</strong> وابتداءً من تاريخ تأسيسها ولمدة غير محدودة، قصد اتخاذه مقراً اجتماعياً وإدارياً لها ولمراسلاتها، وعقد اجتماعات أجهزتها المسيرة، ومزاولة أنشطتها الفلاحية (تربية المواشي) المنصوص عليها في نظامها الأساسي.
+        </p>
+
+        <p style="font-size: 15px; text-align: justify; margin-bottom: 40px; line-height: 2.15; color: #000000;">
+          وقد سُلّم هذا الالتزام للمعني بالأمر للإدلاء به عند الحاجة لدى السلطات المحلية، ومكتب تنمية التعاون (ODCO)، وكتابة الضبط بالمحكمة الابتدائية (السجل المحلي للتعاونيات)، وإدارة الضرائب، وكافة المصالح والإدارات العمومية والمؤسسات البنكية المختصة.
+        </p>
+
+        <div style="margin-top: 45px;">
+          <div style="float: right; font-size: 15px; font-weight: bold; color: #000000; padding-top: 10px;">
+            حرر بـ: عين الشقف في 13 دجنبر 2026
+          </div>
+          <div style="float: left; text-align: center; width: 260px; min-height: 120px; box-sizing: border-box;">
+            <p style="font-size: 15px; font-weight: bold; margin: 0 0 8px 0; color: #000000;">إمضاء المصرح (مصادق عليه)</p>
+          </div>
+          <div style="clear: both;"></div>
+        </div>
+      </div>
+    
+  </div>
+</body>
+</html>

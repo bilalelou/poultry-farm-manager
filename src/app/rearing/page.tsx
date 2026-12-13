@@ -9,7 +9,7 @@ import { useActionToast } from '@/lib/use-action-toast';
 import { transferRearingBatchToProduction, checkAndRunAutoTransfers } from '@/lib/transfer-helpers';
 import type { RearingBatch, RearingStatus } from '@/lib/types';
 import { REARING_STATUS_LABELS } from '@/lib/types';
-import { formatDate, getDynamicAgeWeeks, getDaysUntilWeek, getFeedPhase, getFeedPhaseName, generateBatchCode, todayISO, cn } from '@/lib/utils';
+import { formatDate, getDynamicAgeWeeks, getDynamicAgeDays, getDaysUntilWeek, getFeedPhase, getFeedPhaseName, generateBatchCode, todayISO, cn } from '@/lib/utils';
 import { Bird, Plus, Edit2, Trash2, Truck, Clock, CheckCircle2 } from 'lucide-react';
 
 const statusColors = { rearing: 'amber' as const, completed: 'green' as const, transferred: 'blue' as const };
@@ -276,6 +276,7 @@ export default function RearingListPage() {
         <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filtered.map(batch => {
             const week = getDynamicAgeWeeks(batch.currentAgeWeeks, batch.ageReferenceDate || batch.createdAt, batch.startDate);
+            const ageDays = getDynamicAgeDays(batch.currentAgeWeeks, batch.ageReferenceDate || batch.createdAt, batch.startDate);
             const daysLeftTo21 = getDaysUntilWeek(21, batch.currentAgeWeeks, batch.ageReferenceDate || batch.createdAt, batch.startDate);
             const phase = getFeedPhase(week);
             return (
@@ -301,7 +302,7 @@ export default function RearingListPage() {
                         <div className="flex justify-between">
                           <span>⏳ العمر الحالي</span>
                           <span className="font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-md border border-blue-100">
-                            {week === 0 ? '0 أسبوع (أقل من 7 أيام)' : `${week} أسبوع`}
+                            {week} أسبوع ({ageDays} يوم)
                             {batch.status !== 'transferred' && daysLeftTo21 > 0 && (
                               <span className="text-[10px] font-medium text-blue-600 mr-1">
                                 (متبقي {daysLeftTo21} يوم للأسبوع 21)

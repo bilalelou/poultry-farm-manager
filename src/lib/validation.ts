@@ -318,6 +318,8 @@ const founderItemSchema = z.object({
 });
 
 const foundingDocsConfigSchema = z.object({
+  sectorPreset: z.enum(['poultry', 'livestock', 'mixed_agri']).optional(),
+  governanceType: z.enum(['manager', 'board']).optional(),
   coopName: str(200).optional(),
   nameCertRef: str(200).optional(),
   nameCertIssueDate: str(40).optional(),
@@ -325,6 +327,10 @@ const foundingDocsConfigSchema = z.object({
   managerName: str(200).optional(),
   managerCin: str(60).optional(),
   managerMandate: str(100).optional(),
+  treasurerName: str(200).optional(),
+  treasurerCin: str(60).optional(),
+  vicePresidentName: str(200).optional(),
+  vicePresidentCin: str(60).optional(),
   assemblyDate: str(100).optional(),
   assemblyDay: str(60).optional(),
   assemblyTimeStart: str(40).optional(),

@@ -215,9 +215,9 @@ describe('vaccination-helpers — نظام التلقيحات والعلاجات
     expect(fromFlock.incubatorBatch?.batchCode).toBe('F2611-01');
   });
 
-  it('يبني جدول التلقيحات بالتواريخ المجدولة ويدعم تأكيد «تم» وتعديل التاريخ والتخطي', async () => {
+  it('يبني جدول التلقيحات بالتواريخ المجدولة (أيام 5 و10 و15 و21) ويدعم تأكيد «تم» دون تداخل', async () => {
     const idDay1 = await markScheduleMilestoneStatus({
-      item: DEFAULT_VACCINATION_SCHEDULE[0], // أسبوع 0 (اليوم 1)
+      item: DEFAULT_VACCINATION_SCHEDULE[0], // اليوم 1 (الفقس)
       status: 'completed',
       date: '2026-12-09',
       flockGroupId: 4,
@@ -227,9 +227,18 @@ describe('vaccination-helpers — نظام التلقيحات والعلاجات
     });
 
     await markScheduleMilestoneStatus({
-      item: DEFAULT_VACCINATION_SCHEDULE[1], // أسبوع 1
+      item: DEFAULT_VACCINATION_SCHEDULE[1], // اليوم 5
       status: 'skipped',
       date: '2026-12-10',
+      flockGroupId: 4,
+      rearingBatchId: 3,
+      targetName: 'كتاكيت فقاسة F2611-01',
+    });
+
+    await markScheduleMilestoneStatus({
+      item: DEFAULT_VACCINATION_SCHEDULE[2], // اليوم 10 (weekNumber: 2)
+      status: 'completed',
+      date: '2026-12-19',
       flockGroupId: 4,
       rearingBatchId: 3,
       targetName: 'كتاكيت فقاسة F2611-01',
@@ -245,15 +254,20 @@ describe('vaccination-helpers — نظام التلقيحات والعلاجات
       today: '2026-12-10',
     });
 
-    expect(view.total).toBe(11);
-    expect(view.completedCount).toBe(1);
+    expect(view.total).toBe(12);
+    expect(view.completedCount).toBe(2);
     expect(view.skippedCount).toBe(1);
     expect(view.rows[0].scheduledDate).toBe('2026-12-09');
     expect(view.rows[0].state).toBe('completed');
     expect(view.rows[0].record?.date).toBe('2026-12-10');
-    expect(view.rows[1].scheduledDate).toBe('2026-12-16');
+    expect(view.rows[1].scheduledDate).toBe('2026-12-14');
     expect(view.rows[1].state).toBe('skipped');
-    expect(view.rows[2].scheduledDate).toBe('2026-12-23');
-    expect(view.rows[2].state).toBe('scheduled');
+    expect(view.rows[2].scheduledDate).toBe('2026-12-19');
+    expect(view.rows[2].state).toBe('completed');
+    // تأكد أن اليوم 15 (weekNumber: 2 أيضاً) لا يتأثر بتأكيد اليوم 10
+    expect(view.rows[3].scheduledDate).toBe('2026-12-24');
+    expect(view.rows[3].state).toBe('scheduled');
+    expect(view.rows[4].scheduledDate).toBe('2026-12-30');
+    expect(view.rows[4].state).toBe('scheduled');
   });
 });

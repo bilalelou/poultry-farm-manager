@@ -8,6 +8,7 @@ import {
   buildVaccinationScheduleView,
   deleteVaccinationRecord,
   filterMatchingVaccinationRecords,
+  getMilestoneKey,
   markScheduleMilestoneStatus,
   updateVaccinationRecordEntry,
 } from '@/lib/vaccination-helpers';
@@ -57,7 +58,7 @@ export default function VaccinationScheduleCard({
   currencySymbol = 'د.م',
   onChanged,
 }: VaccinationScheduleCardProps) {
-  const [busyWeek, setBusyWeek] = useState<number | null>(null);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
   const [editingDateId, setEditingDateId] = useState<number | null>(null);
   const [editingDateValue, setEditingDateValue] = useState('');
   const [savingDate, setSavingDate] = useState(false);
@@ -80,7 +81,8 @@ export default function VaccinationScheduleCard({
   );
 
   async function handleQuickMark(item: VaccinationSchedule, status: 'completed' | 'skipped') {
-    setBusyWeek(item.weekNumber);
+    const key = getMilestoneKey(item);
+    setBusyKey(key);
     try {
       await markScheduleMilestoneStatus({
         item,
@@ -92,7 +94,7 @@ export default function VaccinationScheduleCard({
       });
       await onChanged();
     } finally {
-      setBusyWeek(null);
+      setBusyKey(null);
     }
   }
 
@@ -219,12 +221,13 @@ export default function VaccinationScheduleCard({
             <tbody>
               {summary.rows.map((row) => {
                 const { item, record, scheduledDate, daysDeltaFromToday, state } = row;
-                const isBusy = busyWeek === item.weekNumber;
+                const milestoneKey = getMilestoneKey(item);
+                const isBusy = busyKey === milestoneKey;
                 const isEditingDate = record?.id != null && editingDateId === record.id;
 
                 return (
                   <tr
-                    key={item.weekNumber}
+                    key={milestoneKey}
                     className={cn(
                       state === 'completed'
                         ? 'bg-emerald-50/40'

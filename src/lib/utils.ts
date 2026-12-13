@@ -194,6 +194,26 @@ export function getDynamicAgeWeeks(
 }
 
 /**
+ * حساب العمر الحالي بالأيام بشكل ديناميكي يتقدم تلقائياً مع مرور الأيام
+ */
+export function getDynamicAgeDays(
+  baseAgeWeeks?: number | null,
+  referenceDate?: string | Date | null,
+  fallbackStartDate?: string
+): number {
+  if (typeof baseAgeWeeks === 'number' && Number.isFinite(baseAgeWeeks) && baseAgeWeeks >= 0) {
+    const diffDays = computeElapsedDaysSinceRef(referenceDate, fallbackStartDate);
+    if (diffDays === null) return baseAgeWeeks * 7 + 1;
+    return baseAgeWeeks * 7 + diffDays + 1;
+  }
+  if (fallbackStartDate) {
+    const diffDays = computeElapsedDaysSinceRef(null, fallbackStartDate);
+    if (diffDays !== null) return diffDays + 1;
+  }
+  return 1;
+}
+
+/**
  * حساب الأيام المتبقية للوصول إلى أسبوع مستهدف (مثل الأسبوع 21) مع دعم العمر الابتدائي 0
  */
 export function getDaysUntilWeek(

@@ -18,7 +18,7 @@ import type {
   Settings,
   VaccinationRecord,
 } from '@/lib/types';
-import { formatCurrency, formatPercent, getFeedPhase, getFeedPhaseName, getDynamicAgeWeeks, getDaysUntilWeek, cn } from '@/lib/utils';
+import { formatCurrency, formatPercent, getFeedPhase, getFeedPhaseName, getDynamicAgeWeeks, getDynamicAgeDays, getDaysUntilWeek, cn } from '@/lib/utils';
 import { ArrowRight, Plus, Truck, DollarSign } from 'lucide-react';
 
 export default function RearingDetailPage({ params }: { params: Promise<{ id: string }> }) {
@@ -181,6 +181,7 @@ export default function RearingDetailPage({ params }: { params: Promise<{ id: st
 
   const sym = settings?.currencySymbol || 'د.م';
   const liveAgeWeeks = getDynamicAgeWeeks(batch.currentAgeWeeks, batch.ageReferenceDate || batch.createdAt, batch.startDate);
+  const liveAgeDays = getDynamicAgeDays(batch.currentAgeWeeks, batch.ageReferenceDate || batch.createdAt, batch.startDate);
   const daysToWeek21 = getDaysUntilWeek(21, batch.currentAgeWeeks, batch.ageReferenceDate || batch.createdAt, batch.startDate);
   const totalRearingCost = (batch.initialChickCount * batch.initialCostPerChick) + logs.reduce((s, l) => s + l.totalWeeklyCost, 0);
   const totalMalesSaleValue = logs.reduce((s, l) => s + l.malesSaleValue, 0);
@@ -225,9 +226,7 @@ export default function RearingDetailPage({ params }: { params: Promise<{ id: st
           <div>
             <p className="text-xs text-slate-500">العمر الحالي</p>
             <p className="text-xl font-bold text-blue-700">{Math.min(liveAgeWeeks, 21)} / 21 أسبوع</p>
-            {liveAgeWeeks === 0 && (
-              <p className="text-[11px] text-slate-500">أقل من 7 أيام (الأسبوع الأول قريباً)</p>
-            )}
+            <p className="text-xs font-semibold text-blue-600">({liveAgeDays} يوم)</p>
             {batch.status !== 'transferred' && daysToWeek21 > 0 && (
               <p className="text-[11px] text-blue-600">متبقي {daysToWeek21} يوم للنقل (أسبوع 21)</p>
             )}

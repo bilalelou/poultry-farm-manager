@@ -7,6 +7,7 @@ import { DEFAULT_VACCINATION_SCHEDULE } from './types';
 import { getIncubatorDay, getDynamicAgeWeeks } from './utils';
 import { computeFeedInventory } from './feed-inventory';
 import { checkAndRunAutoTransfers } from './transfer-helpers';
+import { buildVaccinationScheduleView, resolveLinkedVaccinationTargets } from './vaccination-helpers';
 
 export interface SmartAlert {
   id: string;
@@ -166,33 +167,55 @@ export async function computeFarmAlerts(): Promise<SmartAlert[]> {
         : undefined);
 
     const batchLogs = logs.filter(l => l.rearingBatchId === r.id);
-    const batchVax = vaccinationRecords.filter(
-      v =>
-        v.recordType === 'vaccination' &&
-        (v.status === 'completed' || v.status === 'skipped') &&
-        (v.rearingBatchId === r.id || (matchedFlockId !== undefined && v.flockGroupId === matchedFlockId))
+    const paidLogWeeks = new Set<number>(
+      batchLogs.filter(l => l.vaccinationCost > 0).map(l => l.weekNumber)
     );
-    const completedVaxWeeks = new Set<number>([
-      ...batchLogs.filter(l => l.vaccinationCost > 0).map(l => l.weekNumber),
-      ...batchVax.map(v => v.weekNumber).filter((w): w is number => typeof w === 'number'),
-    ]);
-    const dueVax =
-      DEFAULT_VACCINATION_SCHEDULE.find(
-        v => (v.weekNumber === week || v.weekNumber === week + 1) && !completedVaxWeeks.has(v.weekNumber)
-      ) ??
+    const targets = resolveLinkedVaccinationTargets(
+      { rearingBatch: r, incubatorBatch: linkedInc, flockGroup: linkedFlock },
+      { incubatorBatches: incBatches, rearingBatches, flockGroups }
+    );
+    const scheduleView = buildVaccinationScheduleView(vaccinationRecords, {
+      rearingBatchId: r.id,
+      flockGroupId: matchedFlockId,
+      anchorDate: targets.anchorDate,
+      liveAgeWeeks: week,
+      today: todayStr,
+    });
+
+    const isPendingRow = (row: (typeof scheduleView.rows)[number]) => {
+      if (row.state === 'completed' || row.state === 'skipped') return false;
+      const singleInWeek =
+        DEFAULT_VACCINATION_SCHEDULE.filter(s => s.weekNumber === row.item.weekNumber).length === 1;
+      if (singleInWeek && paidLogWeeks.has(row.item.weekNumber)) return false;
+      return true;
+    };
+
+    const currentWindowRows = scheduleView.rows.filter(
+      row =>
+        isPendingRow(row) &&
+        (row.item.weekNumber === week ||
+          row.item.weekNumber === week + 1 ||
+          (row.daysDeltaFromToday >= -6 && row.daysDeltaFromToday <= 7))
+    );
+    const dueRow =
+      currentWindowRows.find(row => row.state === 'due') ??
+      currentWindowRows.find(row => row.state === 'upcoming') ??
       (week <= 2
-        ? DEFAULT_VACCINATION_SCHEDULE.find(
-            v => v.weekNumber < week && !completedVaxWeeks.has(v.weekNumber)
-          )
+        ? scheduleView.rows.find(row => isPendingRow(row) && row.state === 'due')
         : undefined);
-    if (dueVax) {
+
+    if (dueRow) {
+      const dueVax = dueRow.item;
       const stageText = dueVax.stageLabel || `أسبوع ${dueVax.weekNumber}`;
+      const sharedWeek =
+        DEFAULT_VACCINATION_SCHEDULE.filter(s => s.weekNumber === dueVax.weekNumber).length > 1;
+      const suffix = sharedWeek ? `d${dueVax.dayOffset ?? dueVax.weekNumber * 7}` : `w${dueVax.weekNumber}`;
       alerts.push({
-        id: `rear-vax-${r.id}-w${dueVax.weekNumber}`,
-        type: dueVax.weekNumber <= week ? 'warning' : 'info',
+        id: `rear-vax-${r.id}-${suffix}`,
+        type: dueRow.state === 'due' ? 'warning' : 'info',
         category: 'vaccination',
         title: `تذكير لقاح (${stageText}) — ${r.batchCode}`,
-        message: `${dueVax.vaccineName} عبر ${dueVax.method}.`,
+        message: `${dueVax.vaccineName} عبر ${dueVax.method} (الموعد: ${dueRow.scheduledDate}).`,
         href: `/rearing/${r.id}`,
       });
     }
