@@ -39,3 +39,14 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# cooperative documents & friend's assistance files (local only)
+public/documents/
+scripts/generate-coop-docs.js
+scripts/generate-livestock-docs.ts
+
+# capacitor android local/build artifacts
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties

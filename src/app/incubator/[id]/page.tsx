@@ -9,17 +9,22 @@ import VaccinationScheduleCard from '@/components/VaccinationScheduleCard';
 import { db, getSettings, extractUserErrorMessage } from '@/lib/db';
 import {
   clampPercent,
+  formatEggSourcesDisplay,
   getBatchFlockSyncStatus,
   getIncubatorBatchMetrics,
+  normalizeEggSourcesForForm,
   saveIncubatorHatchResult,
+  summarizeEggSources,
   syncIncubatorBatchToFlockAndRearing,
 } from '@/lib/incubator-helpers';
+import EggSourcesEditor from '@/components/incubator/EggSourcesEditor';
 import { resolveLinkedVaccinationTargets } from '@/lib/vaccination-helpers';
 import type {
   BatchStatus,
   FlockGroup,
   FlockMovement,
   IncubatorBatch,
+  IncubatorEggSourceEntry,
   RearingBatch,
   Settings,
   VaccinationRecord,
@@ -72,7 +77,10 @@ export default function IncubatorDetailPage({ params }: { params: Promise<{ id: 
     batchCode: '',
     startDate: '',
     eggCount: 0,
-    eggSource: 'external' as 'internal' | 'external',
+    eggSource: 'external' as 'internal' | 'external' | 'mixed',
+    eggSources: [
+      { sourceType: 'external', sourceName: 'شراء خارجي', eggCount: 0, eggCost: 0 },
+    ] as IncubatorEggSourceEntry[],
     eggCost: 0,
     electricityCost: 0,
     cleaningCost: 0,
@@ -132,6 +140,7 @@ export default function IncubatorDetailPage({ params }: { params: Promise<{ id: 
           startDate: b.startDate,
           eggCount: b.eggCount,
           eggSource: b.eggSource,
+          eggSources: normalizeEggSourcesForForm(b),
           eggCost: b.eggCost,
           electricityCost: b.electricityCost,
           cleaningCost: b.cleaningCost,
@@ -219,7 +228,13 @@ export default function IncubatorDetailPage({ params }: { params: Promise<{ id: 
 
   async function saveEdit() {
     if (!batch?.id) return;
-    const eggCount = Math.max(0, Number(editForm.eggCount) || 0);
+    const sourceSummary = summarizeEggSources(editForm.eggSources);
+    const eggCount =
+      sourceSummary.eggCount > 0 ? sourceSummary.eggCount : Math.max(0, Number(editForm.eggCount) || 0);
+    const eggCost =
+      sourceSummary.normalizedSources.length > 0 ? sourceSummary.eggCost : Number(editForm.eggCost);
+    const eggSource =
+      sourceSummary.normalizedSources.length > 0 ? sourceSummary.eggSource : editForm.eggSource;
     const fertilized =
       editForm.fertilizedCount !== undefined ? Math.max(0, Number(editForm.fertilizedCount)) : undefined;
     const fertilityRate =
@@ -239,8 +254,7 @@ export default function IncubatorDetailPage({ params }: { params: Promise<{ id: 
         : hatched !== undefined
           ? Math.max(0, eggCount - hatched)
           : undefined;
-    const totalCost =
-      Number(editForm.eggCost) + Number(editForm.electricityCost) + Number(editForm.cleaningCost);
+    const totalCost = eggCost + Number(editForm.electricityCost) + Number(editForm.cleaningCost);
     const costPerChick =
       hatched !== undefined && hatched > 0 ? Math.round((totalCost / hatched) * 100) / 100 : undefined;
 
@@ -250,8 +264,9 @@ export default function IncubatorDetailPage({ params }: { params: Promise<{ id: 
         batchCode: editForm.batchCode,
         startDate: editForm.startDate,
         eggCount,
-        eggSource: editForm.eggSource,
-        eggCost: Number(editForm.eggCost),
+        eggSource,
+        eggSources: sourceSummary.normalizedSources,
+        eggCost,
         electricityCost: Number(editForm.electricityCost),
         cleaningCost: Number(editForm.cleaningCost),
         status: editForm.status,
@@ -701,6 +716,10 @@ export default function IncubatorDetailPage({ params }: { params: Promise<{ id: 
             <p className="text-lg font-bold text-slate-800">{formatCurrency(m.costPerEgg, sym)}</p>
           </div>
         </div>
+        <div className="mb-4 p-3 rounded-lg bg-blue-50/60 border border-blue-100 text-xs text-slate-700">
+          <span className="font-bold text-blue-900">🥚 مصادر البيض: </span>
+          <span>{formatEggSourcesDisplay(batch)}</span>
+        </div>
         {m.costPerChick !== null && (
           <div className="mt-4 bg-emerald-50 rounded-lg p-4 text-center">
             <p className="text-sm text-emerald-700">تكلفة الكتكوت الواحد في اليوم الأول</p>
@@ -778,23 +797,20 @@ export default function IncubatorDetailPage({ params }: { params: Promise<{ id: 
               <input type="date" value={editForm.startDate} onChange={e => setEditForm(p => ({ ...p, startDate: e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">عدد البيض الإجمالي</label>
-              <input type="number" value={editForm.eggCount} onChange={e => setEditForm(p => ({ ...p, eggCount: +e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">مصدر البيض</label>
-              <select value={editForm.eggSource} onChange={e => setEditForm(p => ({ ...p, eggSource: e.target.value as 'internal' | 'external' }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg">
-                <option value="external">شراء خارجي</option>
-                <option value="internal">إنتاج داخلي (المزرعة)</option>
-              </select>
-            </div>
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">تكلفة البيض الإجمالية ({sym})</label>
-            <input type="number" step="0.1" value={editForm.eggCost} onChange={e => setEditForm(p => ({ ...p, eggCost: +e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
-          </div>
+          <EggSourcesEditor
+            entries={editForm.eggSources}
+            currencySymbol={sym}
+            onChange={(entries) => {
+              const s = summarizeEggSources(entries);
+              setEditForm((p) => ({
+                ...p,
+                eggSources: entries,
+                eggCount: s.eggCount,
+                eggCost: s.eggCost,
+                eggSource: s.eggSource,
+              }));
+            }}
+          />
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label className="block text-sm font-medium text-slate-700 mb-1">تكلفة الكهرباء ({sym})</label>

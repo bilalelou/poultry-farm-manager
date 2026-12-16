@@ -53,7 +53,14 @@ export interface Settings {
 
 // === دفعات الفقاسة ===
 export type BatchStatus = 'incubating' | 'hatched' | 'transferred';
-export type EggSource = 'internal' | 'external';
+export type EggSource = 'internal' | 'external' | 'mixed';
+
+export interface IncubatorEggSourceEntry {
+  sourceType: 'internal' | 'external';
+  sourceName?: string;
+  eggCount: number;
+  eggCost?: number;
+}
 
 export interface IncubatorBatch {
   id?: number;
@@ -61,6 +68,7 @@ export interface IncubatorBatch {
   startDate: string; // ISO date
   eggCount: number;
   eggSource: EggSource;
+  eggSources?: IncubatorEggSourceEntry[];
   eggCost: number; // إجمالي تكلفة البيض
   // فحص اليوم 7
   fertilizedCount?: number;
@@ -503,6 +511,26 @@ export interface CoopFoundingDocsConfig {
   creationStepsStatus?: Record<string, boolean>;
 }
 
+export type CoopSupportStatus = 'not_started' | 'preparing' | 'submitted' | 'approved' | 'rejected';
+
+export interface CoopSupportStep {
+  id: string;
+  title: string;
+  done: boolean;
+}
+
+export interface CoopSupportProgram {
+  id: string;
+  title: string;
+  agency: string;
+  supportType: string;
+  maxAmountOrRate: string;
+  status: CoopSupportStatus;
+  targetDate?: string;
+  notes?: string;
+  steps: CoopSupportStep[];
+}
+
 export interface CooperativeProfile {
   id?: number;
   name: string;
@@ -515,6 +543,7 @@ export interface CooperativeProfile {
   legalReserveRate: number;
   notes?: string;
   foundingDocsConfig?: CoopFoundingDocsConfig | null;
+  governmentSupport?: CoopSupportProgram[];
   updatedAt?: string;
 }
 

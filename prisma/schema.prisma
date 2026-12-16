@@ -28,7 +28,8 @@ model IncubatorBatch {
   batchCode            String   @unique
   startDate            String
   eggCount             Int
-  eggSource            String   // internal | external
+  eggSource            String   // internal | external | mixed
+  eggSources           Json?    // [{ sourceType, sourceName, eggCount, eggCost }]
   eggCost              Float
   fertilizedCount      Int?
   fertilityRate        Float?
@@ -329,6 +330,7 @@ model CooperativeProfile {
   legalReserveRate   Float    @default(10)
   notes              String?
   foundingDocsConfig Json?    // بيانات وثائق التأسيس ولائحة الأعضاء المؤسسين الـ 5
+  governmentSupport  Json?    // برامج الدعم الحكومي وخطط التقديم التفاعلية
   updatedAt          DateTime @updatedAt
 }
 

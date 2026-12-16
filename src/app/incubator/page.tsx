@@ -7,11 +7,15 @@ import { Card, Badge, Modal, EmptyState, LoadingSpinner, ConfirmDialog } from '@
 import { db, getSettings, extractUserErrorMessage } from '@/lib/db';
 import {
   clampPercent,
+  formatEggSourcesDisplay,
   getBatchFlockSyncStatus,
   getIncubatorBatchMetrics,
+  normalizeEggSourcesForForm,
   saveIncubatorHatchResult,
+  summarizeEggSources,
   syncIncubatorBatchToFlockAndRearing,
 } from '@/lib/incubator-helpers';
+import EggSourcesEditor from '@/components/incubator/EggSourcesEditor';
 import {
   getCompletedScheduleMap,
   resolveLinkedVaccinationTargets,
@@ -21,6 +25,7 @@ import type {
   FlockGroup,
   FlockMovement,
   IncubatorBatch,
+  IncubatorEggSourceEntry,
   RearingBatch,
   Settings,
   VaccinationRecord,
@@ -72,7 +77,10 @@ export default function IncubatorPage() {
     batchCode: generateBatchCode('F'),
     startDate: todayISO(),
     eggCount: 71,
-    eggSource: 'external' as 'internal' | 'external',
+    eggSource: 'external' as 'internal' | 'external' | 'mixed',
+    eggSources: [
+      { sourceType: 'external', sourceName: 'شراء خارجي', eggCount: 71, eggCost: 0 },
+    ] as IncubatorEggSourceEntry[],
     eggCost: 0,
     electricityCost: 60,
     cleaningCost: 20,
@@ -156,11 +164,15 @@ export default function IncubatorPage() {
 
   function openCreateModal() {
     setEditingBatchId(null);
+    const defaultCount = settings?.incubatorCapacity || 71;
     setForm({
       batchCode: generateBatchCode('F'),
       startDate: todayISO(),
-      eggCount: settings?.incubatorCapacity || 71,
+      eggCount: defaultCount,
       eggSource: 'external',
+      eggSources: [
+        { sourceType: 'external', sourceName: 'شراء خارجي', eggCount: defaultCount, eggCost: 0 },
+      ],
       eggCost: 0,
       electricityCost: settings?.incubatorElectricityCost || 60,
       cleaningCost: settings?.incubatorCleaningCost || 20,
@@ -182,6 +194,7 @@ export default function IncubatorPage() {
       startDate: batch.startDate,
       eggCount: batch.eggCount,
       eggSource: batch.eggSource,
+      eggSources: normalizeEggSourcesForForm(batch),
       eggCost: batch.eggCost,
       electricityCost: batch.electricityCost,
       cleaningCost: batch.cleaningCost,
@@ -210,7 +223,10 @@ export default function IncubatorPage() {
   }
 
   async function saveBatch() {
-    const eggCount = Math.max(0, Number(form.eggCount) || 0);
+    const sourceSummary = summarizeEggSources(form.eggSources);
+    const eggCount = sourceSummary.eggCount > 0 ? sourceSummary.eggCount : Math.max(0, Number(form.eggCount) || 0);
+    const eggCost = sourceSummary.normalizedSources.length > 0 ? sourceSummary.eggCost : Number(form.eggCost);
+    const eggSource = sourceSummary.normalizedSources.length > 0 ? sourceSummary.eggSource : form.eggSource;
     const fertilized =
       form.fertilizedCount !== undefined ? Math.max(0, Number(form.fertilizedCount)) : undefined;
     const hatched =
@@ -231,7 +247,7 @@ export default function IncubatorPage() {
       hatched !== undefined && baseForHatch > 0
         ? clampPercent((hatched / baseForHatch) * 100)
         : undefined;
-    const totalCost = Number(form.eggCost) + Number(form.electricityCost) + Number(form.cleaningCost);
+    const totalCost = eggCost + Number(form.electricityCost) + Number(form.cleaningCost);
     const costPerChick =
       hatched !== undefined && hatched > 0 ? Math.round((totalCost / hatched) * 100) / 100 : undefined;
 
@@ -241,8 +257,9 @@ export default function IncubatorPage() {
           batchCode: form.batchCode,
           startDate: form.startDate,
           eggCount,
-          eggSource: form.eggSource,
-          eggCost: Number(form.eggCost),
+          eggSource,
+          eggSources: sourceSummary.normalizedSources,
+          eggCost,
           electricityCost: Number(form.electricityCost),
           cleaningCost: Number(form.cleaningCost),
           status: form.status,
@@ -260,8 +277,9 @@ export default function IncubatorPage() {
           batchCode: form.batchCode,
           startDate: form.startDate,
           eggCount,
-          eggSource: form.eggSource,
-          eggCost: Number(form.eggCost),
+          eggSource,
+          eggSources: sourceSummary.normalizedSources,
+          eggCost,
           electricityCost: Number(form.electricityCost),
           cleaningCost: Number(form.cleaningCost),
           status: form.status,
@@ -711,9 +729,9 @@ export default function IncubatorPage() {
                           <span className="font-bold text-slate-800">{formatDate(m.expectedDay21)}</span>
                         </div>
                         <div className="bg-slate-50 rounded-lg p-2.5 border border-slate-100">
-                          <span className="text-slate-400 block">🥚 عدد البيض والمصدر</span>
-                          <span className="font-bold text-slate-800">
-                            {batch.eggCount} ({batch.eggSource === 'internal' ? 'داخلي' : 'خارجي'})
+                          <span className="text-slate-400 block">🥚 البيض ومصادره</span>
+                          <span className="font-bold text-slate-800 block">
+                            {batch.eggCount} بيضة ({formatEggSourcesDisplay(batch)})
                           </span>
                         </div>
                         <div className="bg-slate-50 rounded-lg p-2.5 border border-slate-100">
@@ -975,42 +993,20 @@ export default function IncubatorPage() {
               />
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">عدد البيض الإجمالي</label>
-              <input
-                type="number"
-                value={form.eggCount}
-                onChange={e => setForm(p => ({ ...p, eggCount: +e.target.value }))}
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">مصدر البيض</label>
-              <select
-                value={form.eggSource}
-                onChange={e =>
-                  setForm(p => ({ ...p, eggSource: e.target.value as 'internal' | 'external' }))
-                }
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-              >
-                <option value="external">شراء خارجي</option>
-                <option value="internal">إنتاج داخلي (المزرعة)</option>
-              </select>
-            </div>
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">
-              تكلفة البيض الإجمالية ({sym})
-            </label>
-            <input
-              type="number"
-              step="0.1"
-              value={form.eggCost}
-              onChange={e => setForm(p => ({ ...p, eggCost: +e.target.value }))}
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-            />
-          </div>
+          <EggSourcesEditor
+            entries={form.eggSources}
+            currencySymbol={sym}
+            onChange={(entries) => {
+              const s = summarizeEggSources(entries);
+              setForm((p) => ({
+                ...p,
+                eggSources: entries,
+                eggCount: s.eggCount,
+                eggCost: s.eggCost,
+                eggSource: s.eggSource,
+              }));
+            }}
+          />
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label className="block text-sm font-medium text-slate-700 mb-1">

@@ -43,13 +43,16 @@ import {
   FolderDown,
 } from 'lucide-react';
 import CooperativeDocuments from '@/components/cooperative/CooperativeDocuments';
+import CooperativeSupportSection from '@/components/cooperative/CooperativeSupportSection';
+import { normalizeCoopSupportPrograms } from '@/lib/coop-support';
+import type { CoopSupportProgram } from '@/lib/types';
 
 const INFLOW_TYPES: CoopTxType[] = ['contribution', 'grant', 'coop_sale'];
 
 export default function CooperativePage() {
   const [loading, setLoading] = useState(true);
   const [sym, setSym] = useState('د.م');
-  const [activeTab, setActiveTab] = useState<'overview' | 'members' | 'finance' | 'meetings' | 'documents'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'support' | 'members' | 'finance' | 'meetings' | 'documents'>('overview');
 
   // Data
   const [profile, setProfile] = useState<CooperativeProfile>({
@@ -241,6 +244,27 @@ export default function CooperativePage() {
     } catch (err) {
       console.error(err);
       showToast('❌ تعذر حفظ بيانات التعاونية');
+    } finally {
+      setProfileSaving(false);
+    }
+  }
+
+  async function saveGovernmentSupport(nextPrograms: CoopSupportProgram[]) {
+    setProfileSaving(true);
+    try {
+      setProfile((p) => ({ ...p, governmentSupport: nextPrograms }));
+      if (profile.id) {
+        await db.cooperativeProfile.update(profile.id, { governmentSupport: nextPrograms });
+      } else {
+        const { id: _ignored, ...rest } = profile;
+        void _ignored;
+        await db.cooperativeProfile.add({ ...rest, governmentSupport: nextPrograms });
+      }
+      await loadAll();
+      showToast('✅ تم تحديث خطط وبرامج الدعم الحكومي');
+    } catch (err) {
+      console.error(err);
+      showToast('❌ تعذر حفظ تحديث برامج الدعم');
     } finally {
       setProfileSaving(false);
     }
@@ -573,6 +597,7 @@ export default function CooperativePage() {
       <div className="flex flex-wrap border-b border-slate-200 mb-6 gap-2">
         {[
           { id: 'overview', label: 'الملف التنظيمي وتوزيع الفائض', icon: Calculator },
+          { id: 'support', label: `الدعم الحكومي وخطط التقديم (${normalizeCoopSupportPrograms(profile.governmentSupport).length})`, icon: Landmark },
           { id: 'documents', label: 'وثائق التأسيس والقوانين (4 ملفات)', icon: FolderDown },
           { id: 'members', label: `المنخرطون والمكتب (${members.length})`, icon: Users },
           { id: 'finance', label: `صندوق التعاونية (${transactions.length})`, icon: Wallet },
@@ -597,7 +622,56 @@ export default function CooperativePage() {
 
       {/* TAB 1: Overview, Legal Profile & Surplus Distributor */}
       {activeTab === 'overview' && (
-        <div className="grid lg:grid-cols-2 gap-6">
+        <div className="space-y-6">
+          {/* قسم الدعم المتاح حالياً / الإعانات */}
+          <Card className="p-5 bg-emerald-50/60 border-emerald-200">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <h3 className="font-bold text-lg text-emerald-900 flex items-center gap-2">
+                <Landmark className="w-5 h-5 text-emerald-600" />
+                الدعم الحكومي المتاح حالياً وخطط التقديم
+              </h3>
+              <div className="flex items-center gap-2">
+                <Badge color="green">
+                  إجمالي الإعانات المسجلة: {formatCurrency(transactions.filter(t => t.type === 'grant').reduce((s, t) => s + t.amount, 0), sym)}
+                </Badge>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('support')}
+                  className="px-3 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-bold hover:bg-emerald-700 transition"
+                >
+                  فتح خطط التقديم ({normalizeCoopSupportPrograms(profile.governmentSupport).length}) ←
+                </button>
+              </div>
+            </div>
+            <div className="grid md:grid-cols-3 gap-3 text-xs text-emerald-900 mb-3">
+              <div className="bg-white p-3 rounded-xl border border-emerald-100">
+                <p className="font-bold mb-1">المبادرة الوطنية للتنمية البشرية (INDH)</p>
+                <p className="text-slate-600">دعم مشاريع التعاونيات المدرة للدخل واقتناء التجهيزات.</p>
+              </div>
+              <div className="bg-white p-3 rounded-xl border border-emerald-100">
+                <p className="font-bold mb-1">المديرية الإقليمية للفلاحة / الجيل الأخضر</p>
+                <p className="text-slate-600">إعانات تربية المواشي والدواجن وتجهيز الضيعات الفلاحية.</p>
+              </div>
+              <div className="bg-white p-3 rounded-xl border border-emerald-100">
+                <p className="font-bold mb-1">مكتب تنمية التعاون (ODCO) والجهة</p>
+                <p className="text-slate-600">برامج المواكبة والتكوين ودعم التعاونيات الحديثة.</p>
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-emerald-900 mb-1">
+                ملاحظات الدعم والإعانات المتاحة حالياً للتعاونية
+              </label>
+              <textarea
+                rows={2}
+                value={profile.notes || ''}
+                onChange={e => setProfile(p => ({ ...p, notes: e.target.value }))}
+                placeholder="سجل هنا برامج الدعم المفتوحة حالياً أو مواعيد تقديم الملفات..."
+                className="w-full px-3 py-2 border border-emerald-200 rounded-lg bg-white text-sm"
+              />
+            </div>
+          </Card>
+
+          <div className="grid lg:grid-cols-2 gap-6">
           {/* بطاقة الملف التنظيمي للتعاونية */}
           <Card className="p-5">
             <div className="flex items-center justify-between mb-4">
@@ -814,6 +888,16 @@ export default function CooperativePage() {
             </Card>
           </div>
         </div>
+        </div>
+      )}
+
+      {/* TAB 1.5: Government Support Programs & Application Plans */}
+      {activeTab === 'support' && (
+        <CooperativeSupportSection
+          programs={normalizeCoopSupportPrograms(profile.governmentSupport)}
+          saving={profileSaving}
+          onSave={saveGovernmentSupport}
+        />
       )}
 
       {/* TAB 2: Members */}

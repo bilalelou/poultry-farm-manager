@@ -12,6 +12,7 @@ import {
   computeFeedInventory,
   computeRunningFeedBalanceMap,
 } from '@/lib/feed-inventory';
+import { summarizeExpenses } from '@/lib/expense-helpers';
 import { formatCurrency, formatDate, formatNumber, todayISO, getMonthKey, ARABIC_MONTHS, cn } from '@/lib/utils';
 import { Plus, Wallet, TrendingUp, Edit2, Trash2, Wheat, AlertTriangle, CheckCircle2 } from 'lucide-react';
 
@@ -376,8 +377,12 @@ export default function ExpensesPage() {
   if (filterCategory) filtered = filtered.filter(e => e.category === filterCategory);
   if (filterMonth) filtered = filtered.filter(e => getMonthKey(e.date) === filterMonth);
 
-  const totalOp = expenses.filter(e => e.type === 'operational' && e.scope !== 'foundation').reduce((s, e) => s + e.total, 0);
-  const totalCap = expenses.filter(e => e.type === 'capital' || e.scope === 'foundation').reduce((s, e) => s + e.total, 0);
+  const expenseSummary = summarizeExpenses(expenses);
+  const filteredSummary = summarizeExpenses(filtered);
+  const totalOp = expenseSummary.totalOperational;
+  const totalCap = expenseSummary.totalCapital;
+  const totalAll = expenseSummary.totalAll;
+  const hasActiveFilter = Boolean(filterScope || filterType || filterCategory || filterMonth);
   const topCategory = Object.entries(
     expenses.reduce((acc, e) => { acc[e.category] = (acc[e.category] || 0) + e.total; return acc; }, {} as Record<string, number>)
   ).sort((a, b) => b[1] - a[1])[0];
@@ -424,8 +429,8 @@ export default function ExpensesPage() {
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
             <Card className="p-4 text-center"><p className="text-xs text-slate-500">المصاريف التشغيلية</p><p className="text-lg font-bold text-amber-600">{formatCurrency(totalOp, sym)}</p></Card>
             <Card className="p-4 text-center"><p className="text-xs text-slate-500">المصاريف التأسيسية</p><p className="text-lg font-bold text-red-600">{formatCurrency(totalCap, sym)}</p></Card>
-            <Card className="p-4 text-center"><p className="text-xs text-slate-500">الإجمالي العام</p><p className="text-lg font-bold text-slate-800">{formatCurrency(totalOp + totalCap, sym)}</p></Card>
-            <Card className="p-4 text-center"><p className="text-xs text-slate-500">أعلى فئة مصاريف</p><p className="text-lg font-bold text-purple-600">{topCategory ? EXPENSE_CATEGORY_LABELS[topCategory[0] as ExpenseCategory] : '—'}</p></Card>
+            <Card className="p-4 text-center"><p className="text-xs text-slate-500">الإجمالي العام ({expenseSummary.count} بند)</p><p className="text-lg font-bold text-slate-800">{formatCurrency(totalAll, sym)}</p></Card>
+            <Card className="p-4 text-center"><p className="text-xs text-slate-500">أعلى فئة مصاريف</p><p className="text-lg font-bold text-purple-600">{topCategory ? (EXPENSE_CATEGORY_LABELS[topCategory[0] as ExpenseCategory] || topCategory[0]) : '—'}</p></Card>
           </div>
 
           {/* Filters */}
@@ -446,6 +451,11 @@ export default function ExpensesPage() {
               <option value="">كل الأشهر</option>
               {months.map(m => <option key={m} value={m}>{m}</option>)}
             </select>
+            {hasActiveFilter && (
+              <div className="flex items-center px-3 py-2 bg-slate-100 rounded-lg text-xs font-bold text-slate-700">
+                مجموع النتائج المصفّاة ({filteredSummary.count}): {formatCurrency(filteredSummary.totalAll, sym)}
+              </div>
+            )}
           </div>
 
           {/* Expenses Table with Edit & Delete Actions */}
@@ -473,9 +483,9 @@ export default function ExpensesPage() {
                   filtered.map(e => (
                     <tr key={e.id}>
                       <td className="font-medium">{formatDate(e.date)}</td>
-                      <td><Badge color={e.scope === 'foundation' ? 'red' : e.scope === 'batch' ? 'purple' : 'slate'}>{EXPENSE_SCOPE_LABELS[e.scope]}</Badge></td>
-                      <td><Badge color={e.type === 'capital' ? 'red' : 'amber'}>{EXPENSE_TYPE_LABELS[e.type]}</Badge></td>
-                      <td>{EXPENSE_CATEGORY_LABELS[e.category]}</td>
+                      <td><Badge color={e.scope === 'foundation' ? 'red' : e.scope === 'batch' ? 'purple' : 'slate'}>{EXPENSE_SCOPE_LABELS[e.scope] || e.scope}</Badge></td>
+                      <td><Badge color={e.type === 'capital' ? 'red' : 'amber'}>{EXPENSE_TYPE_LABELS[e.type] || e.type}</Badge></td>
+                      <td>{EXPENSE_CATEGORY_LABELS[e.category] || e.category}</td>
                       <td>{e.description}</td>
                       <td>{e.quantity}</td>
                       <td>{formatCurrency(e.unitPrice, sym)}</td>

@@ -5,7 +5,7 @@ import AppShell from '@/components/AppShell';
 import { Card, Badge, Modal, LoadingSpinner, ConfirmDialog, ToastBanner } from '@/components/ui';
 import { db } from '@/lib/db';
 import { useActionToast } from '@/lib/use-action-toast';
-import type { Investor, ValuationItem, ValuationCategory } from '@/lib/types';
+import type { FlockGroup, Investor, ValuationItem, ValuationCategory } from '@/lib/types';
 import { VALUATION_CATEGORY_LABELS } from '@/lib/types';
 import { formatCurrency, formatPercent, todayISO, cn } from '@/lib/utils';
 import {
@@ -25,6 +25,7 @@ import {
 export default function InvestorsPage() {
   const [investors, setInvestors] = useState<Investor[]>([]);
   const [valuations, setValuations] = useState<ValuationItem[]>([]);
+  const [flockGroups, setFlockGroups] = useState<FlockGroup[]>([]);
   const [loading, setLoading] = useState(true);
 
   // Tab State: 'overview' | 'investors' | 'valuation'
@@ -79,12 +80,14 @@ export default function InvestorsPage() {
 
   async function loadData() {
     try {
-      const [invs, vals] = await Promise.all([
+      const [invs, vals, fg] = await Promise.all([
         db.investors.toArray(),
         db.valuationItems.toArray(),
+        db.flockGroups.toArray(),
       ]);
       setInvestors(invs);
       setValuations(vals);
+      setFlockGroups(fg);
     } catch (err) {
       console.error('Error loading investors & valuation:', err);
     } finally {
@@ -93,7 +96,8 @@ export default function InvestorsPage() {
   }
 
   // --- الحسابات المالية وتقييم المشروع ---
-  const totalProjectValuation = valuations.reduce((sum, v) => sum + v.totalValue, 0);
+  const totalProjectValuation = Math.round(valuations.reduce((sum, v) => sum + v.totalValue, 0) * 100) / 100;
+  const totalLiveHeads = flockGroups.reduce((sum, f) => sum + (f.headCount || 0), 0);
   const totalCapitalInvested = investors.reduce((sum, i) => sum + i.investedAmount, 0);
   const totalDistributedProfits = investors.reduce((sum, i) => sum + i.totalDistributed, 0);
   const totalAllocatedShares = investors.reduce((sum, i) => sum + i.ownershipShare, 0);
@@ -113,15 +117,23 @@ export default function InvestorsPage() {
     }
   });
 
+  function computeSuggestedShare(amount: number): number {
+    const cleanAmount = Math.max(0, Number(amount) || 0);
+    const postMoney = totalProjectValuation + cleanAmount;
+    if (postMoney <= 0) return 0;
+    return Math.round((cleanAmount / postMoney) * 10000) / 100;
+  }
+
   // --- دوال المستثمرين ---
   function openAddInvestor() {
     setEditingInvestorId(null);
+    const defaultAmount = 1000;
     setInvestorForm({
       name: '',
       phone: '',
       email: '',
-      investedAmount: 5000,
-      ownershipShare: 10,
+      investedAmount: defaultAmount,
+      ownershipShare: computeSuggestedShare(defaultAmount),
       entryDate: todayISO(),
       totalDistributed: 0,
       status: 'active',
@@ -208,7 +220,7 @@ export default function InvestorsPage() {
     if (!valForm.name.trim()) return;
     const dataToSave = {
       ...valForm,
-      totalValue: valForm.quantity * valForm.unitValue,
+      totalValue: Math.round(valForm.quantity * valForm.unitValue * 100) / 100,
     };
     const ok = await runAction(
       () =>
@@ -504,10 +516,12 @@ export default function InvestorsPage() {
       {/* Tab 3: Valuation Assets */}
       {activeTab === 'valuation' && (
         <Card className="p-5">
-          <div className="flex items-center justify-between mb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <div>
               <h3 className="font-bold text-lg text-slate-800">قائمة أصول وممتلكات المزرعة</h3>
-              <p className="text-xs text-slate-500">هذه الأصول هي التي تحدد القيمة الإجمالية للمشروع أمام المستثمرين</p>
+              <p className="text-xs text-slate-500">
+                هذه الأصول ({valuations.length} بنود بقيمة {formatCurrency(totalProjectValuation)}) هي الأساس لتحديد حصص المستثمرين • إجمالي القطيع الحي المسجل حالياً: {totalLiveHeads} طير
+              </p>
             </div>
             <button
               onClick={openAddValuation}
@@ -605,28 +619,49 @@ export default function InvestorsPage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-4 p-3 bg-slate-50 rounded-xl border border-slate-200">
-            <div>
-              <label className="block text-xs font-bold text-blue-700 mb-1">المبلغ المستثمر (د.م)</label>
-              <input
-                type="number"
-                min="0"
-                value={investorForm.investedAmount}
-                onChange={e => setInvestorForm(p => ({ ...p, investedAmount: +e.target.value }))}
-                className="w-full px-3 py-2 border border-blue-300 rounded-lg text-sm font-bold text-blue-900 bg-white"
-              />
+          <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-2.5">
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-bold text-blue-700 mb-1">المبلغ المستثمر (د.م)</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={investorForm.investedAmount}
+                  onChange={e => {
+                    const amount = +e.target.value;
+                    setInvestorForm(p => ({
+                      ...p,
+                      investedAmount: amount,
+                      ownershipShare: editingInvestorId ? p.ownershipShare : computeSuggestedShare(amount),
+                    }));
+                  }}
+                  className="w-full px-3 py-2 border border-blue-300 rounded-lg text-sm font-bold text-blue-900 bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-purple-700 mb-1">نسبة الحصة في المشروع (%)</label>
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.01"
+                  value={investorForm.ownershipShare}
+                  onChange={e => setInvestorForm(p => ({ ...p, ownershipShare: +e.target.value }))}
+                  className="w-full px-3 py-2 border border-purple-300 rounded-lg text-sm font-bold text-purple-900 bg-white"
+                />
+              </div>
             </div>
-            <div>
-              <label className="block text-xs font-bold text-purple-700 mb-1">نسبة الحصة في المشروع (%)</label>
-              <input
-                type="number"
-                min="0"
-                max="100"
-                step="0.1"
-                value={investorForm.ownershipShare}
-                onChange={e => setInvestorForm(p => ({ ...p, ownershipShare: +e.target.value }))}
-                className="w-full px-3 py-2 border border-purple-300 rounded-lg text-sm font-bold text-purple-900 bg-white"
-              />
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 pt-1 border-t border-slate-200">
+              <span>
+                الأصول الحالية: <strong className="text-slate-800">{formatCurrency(totalProjectValuation)}</strong> • بعد الاستثمار: <strong className="text-emerald-700">{formatCurrency(totalProjectValuation + (Number(investorForm.investedAmount) || 0))}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => setInvestorForm(p => ({ ...p, ownershipShare: computeSuggestedShare(p.investedAmount) }))}
+                className="text-blue-700 font-bold hover:underline"
+              >
+                حساب الحصة تلقائياً ({formatPercent(computeSuggestedShare(investorForm.investedAmount))})
+              </button>
             </div>
           </div>
 

@@ -59,11 +59,19 @@ export const settingsCreateSchema = z.object({
   currencySymbol: nonEmptyStr(16),
 });
 
+const incubatorEggSourceEntrySchema = z.object({
+  sourceType: z.enum(['internal', 'external']),
+  sourceName: str(160).optional(),
+  eggCount: nonNegInt.max(1_000_000),
+  eggCost: nonNegNum.optional(),
+});
+
 export const incubatorBatchCreateSchema = z.object({
   batchCode: nonEmptyStr(80),
   startDate: dateStr,
   eggCount: nonNegInt.max(1_000_000),
-  eggSource: z.enum(['internal', 'external']),
+  eggSource: z.enum(['internal', 'external', 'mixed']),
+  eggSources: z.array(incubatorEggSourceEntrySchema).max(50).nullish(),
   eggCost: nonNegNum,
   fertilizedCount: nonNegInt.nullish(),
   fertilityRate: nonNegNum.max(100).nullish(),
@@ -350,6 +358,24 @@ const foundingDocsConfigSchema = z.object({
   creationStepsStatus: z.record(z.string().max(80), z.boolean()).optional(),
 });
 
+const coopSupportStepSchema = z.object({
+  id: nonEmptyStr(80),
+  title: nonEmptyStr(400),
+  done: z.boolean(),
+});
+
+const coopSupportProgramSchema = z.object({
+  id: nonEmptyStr(80),
+  title: nonEmptyStr(240),
+  agency: nonEmptyStr(240),
+  supportType: nonEmptyStr(240),
+  maxAmountOrRate: str(160),
+  status: z.enum(['not_started', 'preparing', 'submitted', 'approved', 'rejected']),
+  targetDate: str(40).optional(),
+  notes: str(2000).optional(),
+  steps: z.array(coopSupportStepSchema).max(30),
+});
+
 export const cooperativeProfileCreateSchema = z.object({
   name: nonEmptyStr(200).optional(),
   registrationNo: str(100).nullish(),
@@ -361,6 +387,7 @@ export const cooperativeProfileCreateSchema = z.object({
   legalReserveRate: nonNegNum.max(100).optional(),
   notes: str(2000).nullish(),
   foundingDocsConfig: foundingDocsConfigSchema.nullish(),
+  governmentSupport: z.array(coopSupportProgramSchema).max(40).nullish(),
 });
 
 export const cooperativeMemberCreateSchema = z.object({

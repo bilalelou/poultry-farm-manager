@@ -97,9 +97,12 @@ vi.mock('../logger', () => ({
 }));
 
 import {
+  formatEggSourcesDisplay,
   getBatchFlockSyncStatus,
   getIncubatorBatchMetrics,
+  normalizeEggSourcesForForm,
   saveIncubatorHatchResult,
+  summarizeEggSources,
   syncIncubatorBatchToFlockAndRearing,
 } from '../incubator-helpers';
 
@@ -270,5 +273,28 @@ describe('incubator-helpers — تفاصيل الفقاسة بعد 21 يوماً
     expect(repeatRes.addedChicks).toBe(0);
     expect(mockState.flockGroups).toHaveLength(1);
     expect(mockState.rearingBatches).toHaveLength(1);
+  });
+
+  it('يدعم تعدد مصادر البيض ويحسب المجموع الكلي للبيض والتكلفة وتصنيف المصدر تلقائياً', () => {
+    const sum = summarizeEggSources([
+      { sourceType: 'external', sourceName: 'مورد أول', eggCount: 505, eggCost: 2000 },
+      { sourceType: 'external', sourceName: 'مورد ثانٍ', eggCount: 73, eggCost: 255.5 },
+    ]);
+
+    expect(sum.eggCount).toBe(578);
+    expect(sum.eggCost).toBe(2255.5);
+    expect(sum.eggSource).toBe('mixed');
+    expect(
+      formatEggSourcesDisplay({ eggSource: sum.eggSource, eggSources: sum.normalizedSources })
+    ).toBe('مورد أول (505) + مورد ثانٍ (73)');
+
+    const single = normalizeEggSourcesForForm({
+      eggCount: 50,
+      eggSource: 'internal',
+      eggCost: 0,
+    });
+    expect(single).toEqual([
+      { sourceType: 'internal', sourceName: 'إنتاج المزرعة', eggCount: 50, eggCost: 0 },
+    ]);
   });
 });

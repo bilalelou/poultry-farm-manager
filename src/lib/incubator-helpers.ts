@@ -5,9 +5,11 @@
 import { db, getSettings } from './db';
 import { logSystemEvent } from './logger';
 import type {
+  EggSource,
   FlockGroup,
   FlockMovement,
   IncubatorBatch,
+  IncubatorEggSourceEntry,
   RearingBatch,
 } from './types';
 import { addDays, generateBatchCode, getIncubatorDay, todayISO } from './utils';
@@ -59,6 +61,72 @@ function round2(n: number): number {
 export function clampPercent(value: number): number {
   if (!Number.isFinite(value)) return 0;
   return Math.max(0, Math.min(100, Math.round(value * 10) / 10));
+}
+
+export function normalizeEggSourcesForForm(
+  batch?: Partial<IncubatorBatch> | null
+): IncubatorEggSourceEntry[] {
+  if (Array.isArray(batch?.eggSources) && batch.eggSources.length > 0) {
+    return batch.eggSources.map((s) => ({
+      sourceType: s.sourceType === 'internal' ? 'internal' : 'external',
+      sourceName: s.sourceName || (s.sourceType === 'internal' ? 'إنتاج المزرعة' : 'شراء خارجي'),
+      eggCount: Math.max(0, Math.round(Number(s.eggCount) || 0)),
+      eggCost: Math.max(0, Math.round((Number(s.eggCost) || 0) * 100) / 100),
+    }));
+  }
+  const count = Math.max(0, Math.round(Number(batch?.eggCount) || 0));
+  const cost = Math.max(0, Math.round((Number(batch?.eggCost) || 0) * 100) / 100);
+  const sourceType = batch?.eggSource === 'internal' ? 'internal' : 'external';
+  return [
+    {
+      sourceType,
+      sourceName: sourceType === 'internal' ? 'إنتاج المزرعة' : 'شراء خارجي',
+      eggCount: count,
+      eggCost: cost,
+    },
+  ];
+}
+
+export function summarizeEggSources(entries: IncubatorEggSourceEntry[]): {
+  eggCount: number;
+  eggCost: number;
+  eggSource: EggSource;
+  normalizedSources: IncubatorEggSourceEntry[];
+} {
+  const normalizedSources = entries
+    .map((e) => ({
+      sourceType: (e.sourceType === 'internal' ? 'internal' : 'external') as 'internal' | 'external',
+      sourceName:
+        (e.sourceName || '').trim() || (e.sourceType === 'internal' ? 'إنتاج المزرعة' : 'شراء خارجي'),
+      eggCount: Math.max(0, Math.round(Number(e.eggCount) || 0)),
+      eggCost: Math.max(0, Math.round((Number(e.eggCost) || 0) * 100) / 100),
+    }))
+    .filter((e) => e.eggCount > 0 || (e.eggCost ?? 0) > 0);
+
+  const eggCount = normalizedSources.reduce((s, e) => s + e.eggCount, 0);
+  const eggCost = round2(normalizedSources.reduce((s, e) => s + (e.eggCost ?? 0), 0));
+  const hasInternal = normalizedSources.some((e) => e.sourceType === 'internal');
+  const hasExternal = normalizedSources.some((e) => e.sourceType === 'external');
+
+  let eggSource: EggSource = 'external';
+  if (hasInternal && hasExternal) eggSource = 'mixed';
+  else if (hasInternal) eggSource = 'internal';
+  else if (normalizedSources.length > 1) eggSource = 'mixed';
+
+  return { eggCount, eggCost, eggSource, normalizedSources };
+}
+
+export function formatEggSourcesDisplay(
+  batch: Pick<IncubatorBatch, 'eggSource' | 'eggSources'>
+): string {
+  if (Array.isArray(batch.eggSources) && batch.eggSources.length > 0) {
+    return batch.eggSources
+      .map((s) => `${s.sourceName || (s.sourceType === 'internal' ? 'داخلي' : 'خارجي')} (${s.eggCount})`)
+      .join(' + ');
+  }
+  if (batch.eggSource === 'internal') return 'إنتاج داخلي';
+  if (batch.eggSource === 'mixed') return 'مصادر متعددة';
+  return 'شراء خارجي';
 }
 
 /**

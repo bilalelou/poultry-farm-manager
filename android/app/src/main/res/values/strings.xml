@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">دجاجتي</string>
+    <string name="title_activity_main">دجاجتي</string>
+    <string name="package_name">com.dajajati.app</string>
+    <string name="custom_url_scheme">com.dajajati.app</string>
+</resources>
