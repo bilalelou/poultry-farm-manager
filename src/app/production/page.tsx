@@ -1275,7 +1275,9 @@ export default function ProductionPage() {
                         <td>{p.personalUse}</td>
                         <td className="font-bold text-emerald-600">{p.netSaleableEggs}</td>
                         <td>
-                          {!saleAlloc || saleAlloc.totalSaleable <= 0 ? (
+                          {p.incubatorEggs > 0 && (!saleAlloc || saleAlloc.totalSaleable <= 0) ? (
+                            <Badge color="purple">مُحوّل للتفقيس بالكامل</Badge>
+                          ) : !saleAlloc || saleAlloc.totalSaleable <= 0 ? (
                             <span className="text-xs text-slate-400">—</span>
                           ) : saleAlloc.status === 'sold' ? (
                             <div className="flex flex-col items-start gap-0.5">

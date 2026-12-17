@@ -12,10 +12,12 @@ import {
   getBatchFlockSyncStatus,
   getIncubatorBatchMetrics,
   normalizeEggSourcesForForm,
+  restoreInternalEggDeductionsForBatch,
   saveIncubatorHatchResult,
   summarizeEggSources,
   syncIncubatorBatchToFlockAndRearing,
 } from '@/lib/incubator-helpers';
+import { verifyInternalEggStockAvailability } from '@/lib/flock-sync';
 import EggSourcesEditor from '@/components/incubator/EggSourcesEditor';
 import {
   getCompletedScheduleMap,
@@ -69,7 +71,8 @@ export default function IncubatorPage() {
   const [vaccinations, setVaccinations] = useState<VaccinationRecord[]>([]);
   const [productions, setProductions] = useState<DailyProduction[]>([]);
   const [sales, setSales] = useState<Sale[]>([]);
-  const [deductionStrategy, setDeductionStrategy] = useState<'newest' | 'oldest'>('newest');
+  const [deductionStrategy, setDeductionStrategy] = useState<'oldest' | 'newest'>('oldest');
+  const [editingPreviousSources, setEditingPreviousSources] = useState<IncubatorEggSourceEntry[] | undefined>(undefined);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<BatchStatus | 'all'>('all');
@@ -178,6 +181,7 @@ export default function IncubatorPage() {
 
   function openCreateModal() {
     setEditingBatchId(null);
+    setEditingPreviousSources(undefined);
     const defaultCount = settings?.incubatorCapacity || 71;
     setForm({
       batchCode: generateBatchCode('F'),
@@ -203,12 +207,14 @@ export default function IncubatorPage() {
     e.preventDefault();
     e.stopPropagation();
     setEditingBatchId(batch.id || null);
+    const normalized = normalizeEggSourcesForForm(batch);
+    setEditingPreviousSources(normalized);
     setForm({
       batchCode: batch.batchCode,
       startDate: batch.startDate,
       eggCount: batch.eggCount,
       eggSource: batch.eggSource,
-      eggSources: normalizeEggSourcesForForm(batch),
+      eggSources: normalized,
       eggCost: batch.eggCost,
       electricityCost: batch.electricityCost,
       cleaningCost: batch.cleaningCost,
@@ -236,7 +242,26 @@ export default function IncubatorPage() {
     });
   }
 
+  const formInternalStockCheck = useMemo(
+    () =>
+      verifyInternalEggStockAvailability(
+        form.eggSources,
+        productions,
+        sales,
+        editingBatchId ? editingPreviousSources : undefined
+      ),
+    [form.eggSources, productions, sales, editingBatchId, editingPreviousSources]
+  );
+
   async function saveBatch() {
+    if (formInternalStockCheck.exceedsStock) {
+      showToast(
+        'error',
+        `لا يمكن الحفظ: عدد البيض المطلوب من الإنتاج الداخلي (${formInternalStockCheck.pendingNeeded}) يتجاوز البيض غير المباع حالياً (${formInternalStockCheck.effectiveAvailableUnsold} بيضة).`
+      );
+      return;
+    }
+
     const sourceSummary = summarizeEggSources(form.eggSources);
     const eggCount = sourceSummary.eggCount > 0 ? sourceSummary.eggCount : Math.max(0, Number(form.eggCount) || 0);
     const eggCost = sourceSummary.normalizedSources.length > 0 ? sourceSummary.eggCost : Number(form.eggCost);
@@ -269,7 +294,9 @@ export default function IncubatorPage() {
       const deductionRes = await applyInternalEggDeductionsForBatch(
         sourceSummary.normalizedSources,
         form.batchCode,
-        deductionStrategy
+        deductionStrategy,
+        undefined,
+        editingBatchId ? editingPreviousSources : undefined
       );
       const finalSources = deductionRes.updatedEntries;
 
@@ -397,10 +424,17 @@ export default function IncubatorPage() {
   async function confirmDelete() {
     if (!deleteTargetId) return;
     try {
+      const targetBatch = batches.find((b) => b.id === deleteTargetId);
+      const restored = targetBatch ? await restoreInternalEggDeductionsForBatch(targetBatch) : 0;
       await db.incubatorBatches.delete(deleteTargetId);
       setDeleteTargetId(null);
       await loadData();
-      showToast('success', 'تم حذف دفعة الفقاسة');
+      showToast(
+        'success',
+        restored > 0
+          ? `تم حذف دفعة الفقاسة وإرجاع ${restored} بيضة إلى مخزون الإنتاج اليومي`
+          : 'تم حذف دفعة الفقاسة'
+      );
     } catch (err) {
       console.error(err);
       setDeleteTargetId(null);
@@ -1039,6 +1073,7 @@ export default function IncubatorPage() {
             batchCode={form.batchCode}
             deductionStrategy={deductionStrategy}
             onStrategyChange={setDeductionStrategy}
+            previousEntries={editingBatchId ? editingPreviousSources : undefined}
             onChange={(entries) => {
               const s = summarizeEggSources(entries);
               setForm((p) => ({
@@ -1159,7 +1194,8 @@ export default function IncubatorPage() {
             </button>
             <button
               onClick={saveBatch}
-              className="flex-1 py-3 bg-blue-600 text-white rounded-xl font-bold hover:bg-blue-700 transition"
+              disabled={formInternalStockCheck.exceedsStock}
+              className="flex-1 py-3 bg-blue-600 text-white rounded-xl font-bold hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition"
             >
               {editingBatchId ? 'حفظ التعديلات' : 'إنشاء الدفعة'}
             </button>

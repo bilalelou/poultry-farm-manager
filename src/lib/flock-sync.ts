@@ -3,7 +3,7 @@
 // ============================================================
 
 import { db } from './db';
-import type { DailyProduction, FlockGroup, Sale, UnitType } from './types';
+import type { DailyProduction, FlockGroup, IncubatorEggSourceEntry, Sale, UnitType } from './types';
 
 export interface EggInventorySummary {
   totalNetSaleableEggs: number;
@@ -125,7 +125,9 @@ export function computeProductionEggSaleStatuses<
 export interface IncubationRowAllocation {
   productionId: number;
   date: string;
+  unsoldAvailableOnRow: number;
   takenCount: number;
+  remainingUnsoldOnRow: number;
   previousIncubatorEggs: number;
   newIncubatorEggs: number;
   newNetSaleableEggs: number;
@@ -133,23 +135,94 @@ export interface IncubationRowAllocation {
 }
 
 /**
+ * حساب عدد البيض الداخلي الجديد المطلوب اقتطاعه من مخزون الإنتاج الحالي
+ */
+export function getPendingInternalEggsCount(entries: IncubatorEggSourceEntry[]): number {
+  return entries.reduce((sum, e) => {
+    if (e.sourceType !== 'internal' || (e.eggCount || 0) <= 0) return sum;
+    const allocated = Array.isArray(e.allocatedRows)
+      ? e.allocatedRows.reduce((s, r) => s + (r.count || 0), 0)
+      : 0;
+    return sum + (e.deductedFromProduction ? Math.max(0, e.eggCount - allocated) : e.eggCount);
+  }, 0);
+}
+
+/**
+ * التحقق من توفر كمية البيض الداخلي المطلوبة للفقاسة ضمن البيض غير المباع حالياً
+ */
+export function verifyInternalEggStockAvailability(
+  entries: IncubatorEggSourceEntry[],
+  productions: Array<Pick<DailyProduction, 'netSaleableEggs'>>,
+  sales: Array<Pick<Sale, 'type' | 'quantity' | 'unitType'>>,
+  previousEntries?: IncubatorEggSourceEntry[]
+): {
+  pendingNeeded: number;
+  availableUnsold: number;
+  effectiveAvailableUnsold: number;
+  releasedOnEdit: number;
+  remainingAfter: number;
+  exceedsStock: boolean;
+  shortfall: number;
+} {
+  const pendingNeeded = getPendingInternalEggsCount(entries);
+  const { currentEggsStock: availableUnsold } = computeEggInventorySummary(productions, sales);
+
+  const previouslyAllocated = (previousEntries ?? []).reduce((sum, e) => {
+    if (!Array.isArray(e.allocatedRows)) return sum;
+    return sum + e.allocatedRows.reduce((s, r) => s + (r.count || 0), 0);
+  }, 0);
+  const retainedFromExisting = entries.reduce((sum, e) => {
+    if (e.sourceType !== 'internal' || !Array.isArray(e.allocatedRows)) return sum;
+    const allocated = e.allocatedRows.reduce((s, r) => s + (r.count || 0), 0);
+    return sum + Math.min(allocated, Math.max(0, e.eggCount || 0));
+  }, 0);
+  const releasedOnEdit = Math.max(0, previouslyAllocated - retainedFromExisting);
+  const effectiveAvailableUnsold = availableUnsold + releasedOnEdit;
+  const exceedsStock = pendingNeeded > effectiveAvailableUnsold;
+
+  return {
+    pendingNeeded,
+    availableUnsold,
+    effectiveAvailableUnsold,
+    releasedOnEdit,
+    remainingAfter: Math.max(0, effectiveAvailableUnsold - pendingNeeded),
+    exceedsStock,
+    shortfall: Math.max(0, pendingNeeded - effectiveAvailableUnsold),
+  };
+}
+
+/**
  * تحديد واقتطاع البيض الداخلي المخصص للتفقيس من صفوف الإنتاج اليومي غير المباعة،
- * مع تحديث حقل incubatorEggs و netSaleableEggs وإضافة وسم الدفعة لتمييز الصف في جدول الإنتاج.
+ * بحيث يبدأ افتراضياً من أقدم صف غير مباع وصولاً إلى الأحدث (FIFO) مع التحقق من إجمالي غير المباع حالياً.
  */
 export function planInternalEggAllocations(
   productions: DailyProduction[],
   sales: Array<Pick<Sale, 'type' | 'quantity' | 'unitType'>>,
   neededEggs: number,
   batchCode: string,
-  strategy: 'newest' | 'oldest' = 'newest',
+  strategy: 'oldest' | 'newest' = 'oldest',
   manualCountsById?: Record<number, number>
-): { allocations: IncubationRowAllocation[]; allocatedTotal: number; shortfall: number } {
+): {
+  allocations: IncubationRowAllocation[];
+  allocatedTotal: number;
+  shortfall: number;
+  availableUnsoldTotal: number;
+  remainingUnsoldAfter: number;
+} {
   const target = Math.max(0, Math.round(Number(neededEggs) || 0));
+  const saleStatuses = computeProductionEggSaleStatuses(productions, sales);
+  const availableUnsoldTotal = computeEggInventorySummary(productions, sales).currentEggsStock;
+
   if (target === 0) {
-    return { allocations: [], allocatedTotal: 0, shortfall: 0 };
+    return {
+      allocations: [],
+      allocatedTotal: 0,
+      shortfall: 0,
+      availableUnsoldTotal,
+      remainingUnsoldAfter: availableUnsoldTotal,
+    };
   }
 
-  const saleStatuses = computeProductionEggSaleStatuses(productions, sales);
   const eligible = productions
     .filter((p) => typeof p.id === 'number' && p.id > 0)
     .map((row) => ({
@@ -187,7 +260,9 @@ export function planInternalEggAllocations(
     allocations.push({
       productionId: row.id!,
       date: row.date,
+      unsoldAvailableOnRow: available,
       takenCount: take,
+      remainingUnsoldOnRow: Math.max(0, available - take),
       previousIncubatorEggs: prevInc,
       newIncubatorEggs,
       newNetSaleableEggs,
@@ -201,6 +276,8 @@ export function planInternalEggAllocations(
     allocations,
     allocatedTotal,
     shortfall: Math.max(0, target - allocatedTotal),
+    availableUnsoldTotal,
+    remainingUnsoldAfter: Math.max(0, availableUnsoldTotal - allocatedTotal),
   };
 }
 

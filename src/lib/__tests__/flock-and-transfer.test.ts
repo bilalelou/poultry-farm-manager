@@ -87,6 +87,7 @@ import {
   parseOptionalTemperature,
   planInternalEggAllocations,
   previewEggSaleDeduction,
+  verifyInternalEggStockAvailability,
 } from '../flock-sync';
 import { checkAndRunAutoTransfers, transferRearingBatchToProduction } from '../transfer-helpers';
 
@@ -677,34 +678,70 @@ describe('flock-sync & transfer-helpers — مزامنة القطيع والنق
     });
   });
 
-  describe('planInternalEggAllocations — اقتطاع البيض الداخلي للفقاسة من الإنتاج اليومي', () => {
-    it('يقتطع البيض الداخلي من الصفوف غير المباعة فقط ويحدث المتبقي ويميز الصفوف بوسم الدفعة', () => {
+  describe('planInternalEggAllocations & verifyInternalEggStockAvailability — اقتطاع البيض الداخلي من الأقدم غير مباع إلى الأحدث', () => {
+    it('يبدأ الاقتطاع تلقائياً من أقدم صف غير مباع وصولاً إلى الأحدث دون المساس بالبيض المباع', () => {
       const productions: DailyProduction[] = [
-        { id: 1, date: '2026-12-10', activeHenCount: 10, dailyMortality: 0, totalEggsCollected: 5, brokenEggs: 0, incubatorEggs: 0, personalUse: 0, netSaleableEggs: 5, productionRate: 50 },
-        { id: 2, date: '2026-12-11', activeHenCount: 10, dailyMortality: 0, totalEggsCollected: 6, brokenEggs: 0, incubatorEggs: 0, personalUse: 0, netSaleableEggs: 6, productionRate: 60 },
-        { id: 3, date: '2026-12-12', activeHenCount: 10, dailyMortality: 0, totalEggsCollected: 7, brokenEggs: 0, incubatorEggs: 0, personalUse: 0, netSaleableEggs: 7, productionRate: 70 },
-        { id: 4, date: '2026-12-13', activeHenCount: 10, dailyMortality: 0, totalEggsCollected: 8, brokenEggs: 0, incubatorEggs: 0, personalUse: 0, netSaleableEggs: 8, productionRate: 80 },
-        { id: 5, date: '2026-12-14', activeHenCount: 10, dailyMortality: 0, totalEggsCollected: 8, brokenEggs: 0, incubatorEggs: 0, personalUse: 0, netSaleableEggs: 8, productionRate: 80 },
-        { id: 6, date: '2026-12-15', activeHenCount: 10, dailyMortality: 0, totalEggsCollected: 5, brokenEggs: 0, incubatorEggs: 0, personalUse: 0, netSaleableEggs: 5, productionRate: 50 },
+        { id: 1, date: '2026-12-08', activeHenCount: 10, dailyMortality: 0, totalEggsCollected: 5, brokenEggs: 0, incubatorEggs: 0, personalUse: 0, netSaleableEggs: 5, productionRate: 50 },
+        { id: 2, date: '2026-12-09', activeHenCount: 10, dailyMortality: 0, totalEggsCollected: 8, brokenEggs: 0, incubatorEggs: 0, personalUse: 0, netSaleableEggs: 8, productionRate: 80 },
+        { id: 3, date: '2026-12-10', activeHenCount: 10, dailyMortality: 0, totalEggsCollected: 5, brokenEggs: 0, incubatorEggs: 0, personalUse: 0, netSaleableEggs: 5, productionRate: 50 },
+        { id: 4, date: '2026-12-11', activeHenCount: 10, dailyMortality: 0, totalEggsCollected: 6, brokenEggs: 0, incubatorEggs: 0, personalUse: 0, netSaleableEggs: 6, productionRate: 60 },
+        { id: 5, date: '2026-12-12', activeHenCount: 10, dailyMortality: 0, totalEggsCollected: 7, brokenEggs: 0, incubatorEggs: 0, personalUse: 0, netSaleableEggs: 7, productionRate: 70 },
+        { id: 6, date: '2026-12-13', activeHenCount: 10, dailyMortality: 0, totalEggsCollected: 8, brokenEggs: 0, incubatorEggs: 0, personalUse: 0, netSaleableEggs: 8, productionRate: 80 },
+        { id: 7, date: '2026-12-14', activeHenCount: 10, dailyMortality: 0, totalEggsCollected: 8, brokenEggs: 0, incubatorEggs: 0, personalUse: 0, netSaleableEggs: 8, productionRate: 80 },
+        { id: 8, date: '2026-12-15', activeHenCount: 10, dailyMortality: 0, totalEggsCollected: 5, brokenEggs: 0, incubatorEggs: 0, personalUse: 0, netSaleableEggs: 5, productionRate: 50 },
       ];
-      // Sold 2 eggs from 2026-12-10 -> 37 unsold left (3+6+7+8+8+5)
-      const sales = [{ type: 'eggs' as const, quantity: 2, unitType: 'unit' as const }];
+      // المجموع قبل البيع: 52، بيع 10 (5 في 12-08 بالكامل + 5 من أصل 8 في 12-09) => المتبقي غير المباع 42 بيضة
+      const sales = [{ type: 'eggs' as const, quantity: 10, unitType: 'unit' as const }];
 
-      const res = planInternalEggAllocations(productions, sales, 29, 'F2612-17', 'newest');
+      const checkOk = verifyInternalEggStockAvailability(
+        [{ sourceType: 'internal', sourceName: 'إنتاج المزرعة', eggCount: 29, eggCost: 0 }],
+        productions,
+        sales
+      );
+      expect(checkOk.availableUnsold).toBe(42);
+      expect(checkOk.exceedsStock).toBe(false);
+      expect(checkOk.remainingAfter).toBe(13);
+
+      const res = planInternalEggAllocations(productions, sales, 29, 'F2612-17');
+      expect(res.availableUnsoldTotal).toBe(42);
       expect(res.allocatedTotal).toBe(29);
+      expect(res.remainingUnsoldAfter).toBe(13);
       expect(res.shortfall).toBe(0);
-      expect(res.allocations.map((a) => ({ date: a.date, taken: a.takenCount }))).toEqual([
-        { date: '2026-12-15', taken: 5 },
-        { date: '2026-12-14', taken: 8 },
-        { date: '2026-12-13', taken: 8 },
-        { date: '2026-12-12', taken: 7 },
-        { date: '2026-12-11', taken: 1 },
+      expect(res.allocations.map((a) => ({ date: a.date, taken: a.takenCount, avail: a.unsoldAvailableOnRow }))).toEqual([
+        { date: '2026-12-09', taken: 3, avail: 3 },
+        { date: '2026-12-10', taken: 5, avail: 5 },
+        { date: '2026-12-11', taken: 6, avail: 6 },
+        { date: '2026-12-12', taken: 7, avail: 7 },
+        { date: '2026-12-13', taken: 8, avail: 8 },
       ]);
-      expect(res.allocations[0].newIncubatorEggs).toBe(5);
-      expect(res.allocations[0].newNetSaleableEggs).toBe(0);
-      expect(res.allocations[4].newIncubatorEggs).toBe(1);
-      expect(res.allocations[4].newNetSaleableEggs).toBe(5);
-      expect(res.allocations[0].notes).toContain('تفقيس F2612-17 (5 بيضة)');
+      // 2026-12-09: 5 مباعة محفوظة + 3 للتفقيس = 8
+      expect(res.allocations[0].newIncubatorEggs).toBe(3);
+      expect(res.allocations[0].newNetSaleableEggs).toBe(5);
+      expect(res.allocations[0].notes).toContain('تفقيس F2612-17 (3 بيضة)');
+      // 2026-12-13: أخذ كل الـ 8
+      expect(res.allocations[4].newIncubatorEggs).toBe(8);
+      expect(res.allocations[4].newNetSaleableEggs).toBe(0);
+    });
+
+    it('يرصد تجاوز المطلوب للبيض غير المباع حالياً ويمنع الاقتطاع الزائد', () => {
+      const productions: DailyProduction[] = [
+        { id: 1, date: '2026-12-14', activeHenCount: 10, dailyMortality: 0, totalEggsCollected: 8, brokenEggs: 0, incubatorEggs: 0, personalUse: 0, netSaleableEggs: 8, productionRate: 80 },
+        { id: 2, date: '2026-12-15', activeHenCount: 10, dailyMortality: 0, totalEggsCollected: 5, brokenEggs: 0, incubatorEggs: 0, personalUse: 0, netSaleableEggs: 5, productionRate: 50 },
+      ];
+      const sales = [{ type: 'eggs' as const, quantity: 3, unitType: 'unit' as const }]; // المتبقي غير المباع: 10 فقط
+
+      const checkExceed = verifyInternalEggStockAvailability(
+        [{ sourceType: 'internal', sourceName: 'إنتاج المزرعة', eggCount: 15, eggCost: 0 }],
+        productions,
+        sales
+      );
+      expect(checkExceed.availableUnsold).toBe(10);
+      expect(checkExceed.exceedsStock).toBe(true);
+      expect(checkExceed.shortfall).toBe(5);
+
+      const plan = planInternalEggAllocations(productions, sales, 15, 'F2612-18');
+      expect(plan.allocatedTotal).toBe(10);
+      expect(plan.shortfall).toBe(5);
     });
   });
 });

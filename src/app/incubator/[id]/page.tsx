@@ -14,10 +14,12 @@ import {
   getBatchFlockSyncStatus,
   getIncubatorBatchMetrics,
   normalizeEggSourcesForForm,
+  restoreInternalEggDeductionsForBatch,
   saveIncubatorHatchResult,
   summarizeEggSources,
   syncIncubatorBatchToFlockAndRearing,
 } from '@/lib/incubator-helpers';
+import { verifyInternalEggStockAvailability } from '@/lib/flock-sync';
 import EggSourcesEditor from '@/components/incubator/EggSourcesEditor';
 import { resolveLinkedVaccinationTargets } from '@/lib/vaccination-helpers';
 import type {
@@ -59,7 +61,7 @@ export default function IncubatorDetailPage({ params }: { params: Promise<{ id: 
   const [vaccinations, setVaccinations] = useState<VaccinationRecord[]>([]);
   const [productions, setProductions] = useState<DailyProduction[]>([]);
   const [sales, setSales] = useState<Sale[]>([]);
-  const [deductionStrategy, setDeductionStrategy] = useState<'newest' | 'oldest'>('newest');
+  const [deductionStrategy, setDeductionStrategy] = useState<'oldest' | 'newest'>('oldest');
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [savingAction, setSavingAction] = useState(false);
@@ -240,8 +242,22 @@ export default function IncubatorDetailPage({ params }: { params: Promise<{ id: 
     }
   }
 
+  const editInternalStockCheck = verifyInternalEggStockAvailability(
+    editForm.eggSources,
+    productions,
+    sales,
+    batch?.eggSources
+  );
+
   async function saveEdit() {
     if (!batch?.id) return;
+    if (editInternalStockCheck.exceedsStock) {
+      showToast(
+        'error',
+        `لا يمكن الحفظ: عدد البيض المطلوب من الإنتاج الداخلي (${editInternalStockCheck.pendingNeeded}) يتجاوز البيض غير المباع حالياً (${editInternalStockCheck.effectiveAvailableUnsold} بيضة).`
+      );
+      return;
+    }
     const sourceSummary = summarizeEggSources(editForm.eggSources);
     const eggCount =
       sourceSummary.eggCount > 0 ? sourceSummary.eggCount : Math.max(0, Number(editForm.eggCount) || 0);
@@ -277,7 +293,9 @@ export default function IncubatorDetailPage({ params }: { params: Promise<{ id: 
       const deductionRes = await applyInternalEggDeductionsForBatch(
         sourceSummary.normalizedSources,
         editForm.batchCode,
-        deductionStrategy
+        deductionStrategy,
+        undefined,
+        batch.eggSources
       );
       await db.incubatorBatches.update(batch.id, {
         batchCode: editForm.batchCode,
@@ -314,6 +332,7 @@ export default function IncubatorDetailPage({ params }: { params: Promise<{ id: 
     if (!batch?.id) return;
     setSavingAction(true);
     try {
+      await restoreInternalEggDeductionsForBatch(batch);
       await db.incubatorBatches.delete(batch.id);
       router.push('/incubator');
     } catch (err) {
@@ -824,6 +843,7 @@ export default function IncubatorDetailPage({ params }: { params: Promise<{ id: 
             batchCode={editForm.batchCode}
             deductionStrategy={deductionStrategy}
             onStrategyChange={setDeductionStrategy}
+            previousEntries={batch.eggSources}
             onChange={(entries) => {
               const s = summarizeEggSources(entries);
               setEditForm((p) => ({
@@ -890,7 +910,11 @@ export default function IncubatorDetailPage({ params }: { params: Promise<{ id: 
             <button onClick={() => setShowEdit(false)} className="flex-1 py-3 border border-slate-300 text-slate-700 rounded-xl font-bold hover:bg-slate-50 transition">
               إلغاء
             </button>
-            <button onClick={saveEdit} className="flex-1 py-3 bg-blue-600 text-white rounded-xl font-bold hover:bg-blue-700 transition">
+            <button
+              onClick={saveEdit}
+              disabled={editInternalStockCheck.exceedsStock || savingAction}
+              className="flex-1 py-3 bg-blue-600 text-white rounded-xl font-bold hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition"
+            >
               حفظ التعديلات
             </button>
           </div>

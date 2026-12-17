@@ -2,7 +2,11 @@
 
 import type { DailyProduction, IncubatorEggSourceEntry, Sale } from '@/lib/types';
 import { summarizeEggSources } from '@/lib/incubator-helpers';
-import { planInternalEggAllocations, computeEggInventorySummary } from '@/lib/flock-sync';
+import {
+  computeEggInventorySummary,
+  planInternalEggAllocations,
+  verifyInternalEggStockAvailability,
+} from '@/lib/flock-sync';
 import { formatCurrency, formatDate } from '@/lib/utils';
 import { Plus, Trash2 } from 'lucide-react';
 
@@ -13,8 +17,9 @@ interface EggSourcesEditorProps {
   productions?: DailyProduction[];
   sales?: Sale[];
   batchCode?: string;
-  deductionStrategy?: 'newest' | 'oldest';
-  onStrategyChange?: (strategy: 'newest' | 'oldest') => void;
+  deductionStrategy?: 'oldest' | 'newest';
+  onStrategyChange?: (strategy: 'oldest' | 'newest') => void;
+  previousEntries?: IncubatorEggSourceEntry[];
 }
 
 export default function EggSourcesEditor({
@@ -24,8 +29,9 @@ export default function EggSourcesEditor({
   productions,
   sales,
   batchCode = 'الدفعة',
-  deductionStrategy = 'newest',
+  deductionStrategy = 'oldest',
   onStrategyChange,
+  previousEntries,
 }: EggSourcesEditorProps) {
   const safeEntries: IncubatorEggSourceEntry[] =
     entries.length > 0
@@ -33,22 +39,24 @@ export default function EggSourcesEditor({
       : [{ sourceType: 'external', sourceName: 'شراء خارجي', eggCount: 0, eggCost: 0 }];
 
   const summary = summarizeEggSources(safeEntries);
-  const pendingInternalNeeded = safeEntries.reduce((sum, e) => {
-    if (e.sourceType !== 'internal' || e.eggCount <= 0) return sum;
-    const allocated = Array.isArray(e.allocatedRows)
-      ? e.allocatedRows.reduce((s, r) => s + (r.count || 0), 0)
-      : 0;
-    return sum + (e.deductedFromProduction ? Math.max(0, e.eggCount - allocated) : e.eggCount);
-  }, 0);
-
+  const hasInternalSource = safeEntries.some((e) => e.sourceType === 'internal');
+  const stockCheck =
+    productions && sales
+      ? verifyInternalEggStockAvailability(safeEntries, productions, sales, previousEntries)
+      : null;
   const eggStockSummary =
     productions && sales ? computeEggInventorySummary(productions, sales) : null;
+  const pendingInternalNeeded = stockCheck?.pendingNeeded ?? 0;
+  const effectiveAvailableUnsold = stockCheck?.effectiveAvailableUnsold ?? 0;
+  const effectiveExceedsStock = stockCheck?.exceedsStock ?? false;
+  const effectiveShortfall = stockCheck?.shortfall ?? 0;
+
   const previewPlan =
     productions && sales && pendingInternalNeeded > 0
       ? planInternalEggAllocations(
           productions,
           sales,
-          pendingInternalNeeded,
+          Math.min(pendingInternalNeeded, stockCheck?.availableUnsold ?? 0),
           batchCode,
           deductionStrategy
         )
@@ -175,41 +183,65 @@ export default function EggSourcesEditor({
       </div>
 
       {/* Live Preview of Production Deduction when taking Internal Eggs */}
-      {eggStockSummary && pendingInternalNeeded > 0 && (
-        <div className="bg-purple-50 border border-purple-200 rounded-lg p-3 text-xs space-y-2">
+      {eggStockSummary && (hasInternalSource || pendingInternalNeeded > 0) && (
+        <div
+          className={`rounded-lg p-3 text-xs space-y-2 border ${
+            effectiveExceedsStock
+              ? 'bg-red-50 border-red-300'
+              : 'bg-purple-50 border-purple-200'
+          }`}
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-bold text-purple-900">
-              🐣 اقتطاع تلقائي من إنتاج المزرعة ({pendingInternalNeeded} بيضة)
+            <span className={`font-bold ${effectiveExceedsStock ? 'text-red-900' : 'text-purple-900'}`}>
+              🐣 التحقق من البيض غير المباع واقتطاع الفقاسة
+              {pendingInternalNeeded > 0 ? ` (${pendingInternalNeeded} بيضة)` : ''}
             </span>
             {onStrategyChange && (
               <select
                 value={deductionStrategy}
-                onChange={(e) => onStrategyChange(e.target.value as 'newest' | 'oldest')}
+                onChange={(e) => onStrategyChange(e.target.value as 'oldest' | 'newest')}
                 className="px-2 py-1 border border-purple-300 rounded bg-white text-[11px] font-medium text-purple-900"
               >
-                <option value="newest">الأحدث (الأطزج للتفقيس أولاً)</option>
-                <option value="oldest">الأقدم أولاً (FIFO)</option>
+                <option value="oldest">الأقدم غير مباع ← الأحدث (FIFO)</option>
+                <option value="newest">الأحدث ← الأقدم</option>
               </select>
             )}
           </div>
-          <div className="flex flex-wrap gap-3 text-[11px] text-purple-800">
-            <span>المتوفر حالياً: <strong>{eggStockSummary.currentEggsStock} بيضة</strong></span>
-            {previewPlan && (
+          <div className={`flex flex-wrap gap-3 text-[11px] ${effectiveExceedsStock ? 'text-red-800' : 'text-purple-800'}`}>
+            <span>
+              غير مباع حالياً: <strong>{effectiveAvailableUnsold} بيضة</strong>
+            </span>
+            {pendingInternalNeeded > 0 && (
               <>
-                <span>سيتم اقتطاع: <strong>{previewPlan.allocatedTotal} بيضة</strong></span>
-                <span>المتبقي بعد الاقتطاع: <strong>{Math.max(0, eggStockSummary.currentEggsStock - previewPlan.allocatedTotal)} بيضة</strong></span>
+                <span>
+                  المطلوب للتفقيس: <strong>{pendingInternalNeeded} بيضة</strong>
+                </span>
+                {!effectiveExceedsStock && (
+                  <span>
+                    المتبقي غير مباع بعد التفقيس:{' '}
+                    <strong>{Math.max(0, effectiveAvailableUnsold - pendingInternalNeeded)} بيضة</strong>
+                  </span>
+                )}
               </>
             )}
           </div>
           {previewPlan && previewPlan.allocations.length > 0 && (
-            <div className="text-[11px] text-purple-900 bg-white/80 rounded p-2 border border-purple-100">
-              <span className="font-bold">الصفوف المحددة للتفقيس: </span>
-              {previewPlan.allocations.map((a) => `${formatDate(a.date)} (${a.takenCount})`).join(' + ')}
+            <div className="text-[11px] text-purple-900 bg-white/80 rounded p-2 border border-purple-100 leading-relaxed">
+              <span className="font-bold">
+                الصفوف المحددة للتفقيس ({deductionStrategy === 'oldest' ? 'من الأقدم غير مباع إلى الأحدث' : 'من الأحدث'}):{' '}
+              </span>
+              {previewPlan.allocations
+                .map((a) =>
+                  a.takenCount < a.unsoldAvailableOnRow
+                    ? `${formatDate(a.date)} (${a.takenCount} من أصل ${a.unsoldAvailableOnRow} غير مباعة)`
+                    : `${formatDate(a.date)} (${a.takenCount})`
+                )
+                .join(' ← ')}
             </div>
           )}
-          {previewPlan && previewPlan.shortfall > 0 && (
+          {effectiveExceedsStock && (
             <p className="text-[11px] text-red-700 font-bold">
-              ⚠️ المتوفر غير المباع في سجلات الإنتاج أقل بمقدار {previewPlan.shortfall} بيضة.
+              ⚠️ لا يمكن الحفظ: عدد البيض المطلوب من الإنتاج الداخلي ({pendingInternalNeeded}) يتجاوز البيض غير المباع حالياً ({effectiveAvailableUnsold} بيضة) بـ {effectiveShortfall} بيضة.
             </p>
           )}
         </div>

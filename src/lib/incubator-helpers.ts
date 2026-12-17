@@ -4,12 +4,18 @@
 
 import { db, getSettings } from './db';
 import { logSystemEvent } from './logger';
-import { planInternalEggAllocations } from './flock-sync';
+import {
+  computeEggInventorySummary,
+  getPendingInternalEggsCount,
+  planInternalEggAllocations,
+} from './flock-sync';
 import type {
+  DailyProduction,
   EggSource,
   FlockGroup,
   FlockMovement,
   IncubatorBatch,
+  IncubatorEggAllocation,
   IncubatorEggSourceEntry,
   RearingBatch,
 } from './types';
@@ -134,34 +140,127 @@ export function formatEggSourcesDisplay(
   return 'شراء خارجي';
 }
 
+function buildBatchNoteTag(batchCode: string, count: number): string {
+  return `تفقيس ${batchCode} (${count} بيضة)`;
+}
+
+function stripBatchNotes(existingNotes: string | undefined, batchCode: string): string {
+  if (!existingNotes) return '';
+  const needle = `تفقيس ${batchCode}`;
+  return existingNotes
+    .split('|')
+    .map((s) => s.trim())
+    .filter((s) => s && !s.includes(needle))
+    .join(' | ');
+}
+
+function mergeAllocationMaps(
+  entries?: IncubatorEggSourceEntry[]
+): Map<number, number> {
+  const map = new Map<number, number>();
+  if (!Array.isArray(entries)) return map;
+  for (const e of entries) {
+    if (!Array.isArray(e.allocatedRows)) continue;
+    for (const r of e.allocatedRows) {
+      if (r.productionId > 0 && r.count > 0) {
+        map.set(r.productionId, (map.get(r.productionId) || 0) + r.count);
+      }
+    }
+  }
+  return map;
+}
+
+/**
+ * استرجاع البيض الداخلي المقتطع إلى صفوف الإنتاج عند حذف دفعة قيد التفقيس لم تفقس بعد
+ */
+export async function restoreInternalEggDeductionsForBatch(
+  batch: Pick<IncubatorBatch, 'batchCode' | 'status' | 'hatchedChicks' | 'eggSources'>
+): Promise<number> {
+  if (batch.status !== 'incubating' || (batch.hatchedChicks ?? 0) > 0) {
+    return 0;
+  }
+  const allocMap = mergeAllocationMaps(batch.eggSources);
+  if (allocMap.size === 0) return 0;
+
+  let restoredTotal = 0;
+  for (const [productionId, returnCount] of allocMap.entries()) {
+    const prod = await db.dailyProduction.get(productionId);
+    if (!prod) continue;
+    const actualReturn = Math.min(prod.incubatorEggs || 0, returnCount);
+    const cleanedNotes = stripBatchNotes(prod.notes, batch.batchCode);
+    await db.dailyProduction.update(productionId, {
+      incubatorEggs: Math.max(0, (prod.incubatorEggs || 0) - actualReturn),
+      netSaleableEggs: (prod.netSaleableEggs || 0) + actualReturn,
+      notes: cleanedNotes || undefined,
+    });
+    restoredTotal += actualReturn;
+  }
+  return restoredTotal;
+}
+
 /**
  * اقتطاع البيض الداخلي المخصص للتفقيس تلقائياً من صفوف الإنتاج اليومي في قاعدة البيانات
- * وتوثيق الصفوف التي تم الأخذ منها داخل بيانات المصدر، دون تكرار الاقتطاع عند التعديل.
+ * بدءاً من أقدم صف غير مباع وصولاً إلى الأحدث (FIFO) بعد التحقق من عدد البيض غير المباع حالياً.
  */
 export async function applyInternalEggDeductionsForBatch(
   entries: IncubatorEggSourceEntry[],
   batchCode: string,
-  strategy: 'newest' | 'oldest' = 'newest',
-  manualCountsById?: Record<number, number>
+  strategy: 'oldest' | 'newest' = 'oldest',
+  manualCountsById?: Record<number, number>,
+  previousEntries?: IncubatorEggSourceEntry[]
 ): Promise<{
   updatedEntries: IncubatorEggSourceEntry[];
   totalDeducted: number;
   shortfall: number;
   affectedDates: string[];
 }> {
-  const pendingIndices = entries
-    .map((e, idx) => ({ e, idx }))
-    .filter(({ e }) => {
-      if (e.sourceType !== 'internal' || e.eggCount <= 0) return false;
-      const alreadyAllocated = Array.isArray(e.allocatedRows)
-        ? e.allocatedRows.reduce((s, r) => s + (r.count || 0), 0)
-        : 0;
-      if (e.deductedFromProduction && alreadyAllocated >= e.eggCount) return false;
-      return true;
-    });
+  // 1. تجهيز المصفوفة وتقليص المخصصات الزائدة في الذاكرة أولاً قبل المساس بقاعدة البيانات
+  const updatedEntries: IncubatorEggSourceEntry[] = entries.map((e) => {
+    if (e.sourceType !== 'internal') {
+      const rest = { ...e };
+      delete rest.allocatedRows;
+      delete rest.deductedFromProduction;
+      return rest;
+    }
 
-  if (pendingIndices.length === 0) {
-    return { updatedEntries: entries, totalDeducted: 0, shortfall: 0, affectedDates: [] };
+    const clonedRows: IncubatorEggAllocation[] = Array.isArray(e.allocatedRows)
+      ? e.allocatedRows.map((r) => ({ ...r }))
+      : [];
+    let excess =
+      clonedRows.reduce((s, r) => s + (r.count || 0), 0) - Math.max(0, e.eggCount || 0);
+
+    // عند تخفيض الكمية الداخلية لدفعة محررة، نُعيد الفائض بدءاً من أحدث صف مخصص
+    for (let i = clonedRows.length - 1; i >= 0 && excess > 0; i--) {
+      const takeBack = Math.min(clonedRows[i].count, excess);
+      clonedRows[i].count -= takeBack;
+      excess -= takeBack;
+    }
+    const keptRows = clonedRows.filter((r) => r.count > 0);
+    return {
+      ...e,
+      allocatedRows: keptRows.length > 0 ? keptRows : undefined,
+      deductedFromProduction: keptRows.length > 0 ? e.deductedFromProduction : undefined,
+    };
+  });
+
+  // حساب الصفوف الواجب إرجاعها (بسبب الحذف أو التحويل لمصدر خارجي أو إنقاص العدد)
+  const prevMap = mergeAllocationMaps(previousEntries ?? entries);
+  const keptMap = mergeAllocationMaps(updatedEntries);
+  const releaseOps: Array<{ productionId: number; returnCount: number; keptCountForBatch: number }> = [];
+  for (const [productionId, prevCount] of prevMap.entries()) {
+    const keptCount = keptMap.get(productionId) || 0;
+    if (prevCount > keptCount) {
+      releaseOps.push({
+        productionId,
+        returnCount: prevCount - keptCount,
+        keptCountForBatch: keptCount,
+      });
+    }
+  }
+
+  const totalPendingNeeded = getPendingInternalEggsCount(updatedEntries);
+  if (totalPendingNeeded === 0 && releaseOps.length === 0) {
+    return { updatedEntries, totalDeducted: 0, shortfall: 0, affectedDates: [] };
   }
 
   const [productions, sales] = await Promise.all([
@@ -169,14 +268,64 @@ export async function applyInternalEggDeductionsForBatch(
     db.sales.toArray(),
   ]);
 
-  let currentProds = [...productions];
-  const updatedEntries = entries.map((e) => ({
-    ...e,
-    allocatedRows: e.allocatedRows ? [...e.allocatedRows] : undefined,
-  }));
+  // 2. التحقق الصارم من توفر البيض غير المباع حالياً قبل تنفيذ أي تعديل في القاعدة
+  const currentUnsoldBeforeRelease = computeEggInventorySummary(productions, sales).currentEggsStock;
+  const totalReturnedByRelease = releaseOps.reduce((s, op) => s + op.returnCount, 0);
+  const maxAvailableUnsold = currentUnsoldBeforeRelease + totalReturnedByRelease;
+
+  if (totalPendingNeeded > maxAvailableUnsold) {
+    const deficit = totalPendingNeeded - maxAvailableUnsold;
+    throw new Error(
+      `لا يمكن أخذ ${totalPendingNeeded} بيضة من الإنتاج الداخلي لأن عدد البيض غير المباع حالياً هو ${maxAvailableUnsold} بيضة فقط (العجز: ${deficit} بيضة).`
+    );
+  }
+
+  // 3. تنفيذ إرجاع أي فوائض (إن وجدت أثناء التعديل) على القاعدة والذاكرة معاً
+  let currentProds: DailyProduction[] = [...productions];
+  const affectedDates: string[] = [];
+
+  for (const op of releaseOps) {
+    const prod = currentProds.find((p) => p.id === op.productionId);
+    if (!prod) continue;
+    const actualReturn = Math.min(prod.incubatorEggs || 0, op.returnCount);
+    const newIncubatorEggs = Math.max(0, (prod.incubatorEggs || 0) - actualReturn);
+    const newNetSaleableEggs = (prod.netSaleableEggs || 0) + actualReturn;
+    const baseNotes = stripBatchNotes(prod.notes, batchCode);
+    const notes =
+      op.keptCountForBatch > 0
+        ? baseNotes
+          ? `${baseNotes} | ${buildBatchNoteTag(batchCode, op.keptCountForBatch)}`
+          : buildBatchNoteTag(batchCode, op.keptCountForBatch)
+        : baseNotes;
+
+    await db.dailyProduction.update(op.productionId, {
+      incubatorEggs: newIncubatorEggs,
+      netSaleableEggs: newNetSaleableEggs,
+      notes: notes || undefined,
+    });
+    currentProds = currentProds.map((p) =>
+      p.id === op.productionId
+        ? { ...p, incubatorEggs: newIncubatorEggs, netSaleableEggs: newNetSaleableEggs, notes }
+        : p
+    );
+    if (!affectedDates.includes(prod.date)) {
+      affectedDates.push(prod.date);
+    }
+  }
+
+  // 4. اقتطاع الاحتياج الجديد من أقدم الصفوف غير المباعة إلى الأحدث
+  const pendingIndices = updatedEntries
+    .map((e, idx) => ({ e, idx }))
+    .filter(({ e }) => {
+      if (e.sourceType !== 'internal' || e.eggCount <= 0) return false;
+      const alreadyAllocated = Array.isArray(e.allocatedRows)
+        ? e.allocatedRows.reduce((s, r) => s + (r.count || 0), 0)
+        : 0;
+      return !(e.deductedFromProduction && alreadyAllocated >= e.eggCount);
+    });
+
   let totalDeducted = 0;
   let totalShortfall = 0;
-  const affectedDates: string[] = [];
 
   for (const { idx } of pendingIndices) {
     const entry = updatedEntries[idx];
@@ -197,6 +346,12 @@ export async function applyInternalEggDeductionsForBatch(
       strategy,
       manualCountsById
     );
+
+    if (plan.shortfall > 0) {
+      throw new Error(
+        `الكمية غير المباعة المتوفرة حالياً في صفوف الإنتاج أقل من المطلوب بمقدار ${plan.shortfall} بيضة.`
+      );
+    }
 
     for (const alloc of plan.allocations) {
       await db.dailyProduction.update(alloc.productionId, {
@@ -219,12 +374,22 @@ export async function applyInternalEggDeductionsForBatch(
       }
     }
 
-    const newRows = plan.allocations.map((a) => ({
-      productionId: a.productionId,
-      date: a.date,
-      count: a.takenCount,
-    }));
-    entry.allocatedRows = [...(entry.allocatedRows || []), ...newRows];
+    const mergedRows = [...(entry.allocatedRows || [])];
+    for (const a of plan.allocations) {
+      const existingRow = mergedRows.find((r) => r.productionId === a.productionId);
+      if (existingRow) {
+        existingRow.count += a.takenCount;
+      } else {
+        mergedRows.push({
+          productionId: a.productionId,
+          date: a.date,
+          count: a.takenCount,
+        });
+      }
+    }
+    mergedRows.sort((a, b) => a.date.localeCompare(b.date) || a.productionId - b.productionId);
+
+    entry.allocatedRows = mergedRows;
     entry.deductedFromProduction = true;
     totalDeducted += plan.allocatedTotal;
     totalShortfall += plan.shortfall;
