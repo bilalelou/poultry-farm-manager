@@ -55,11 +55,19 @@ export interface Settings {
 export type BatchStatus = 'incubating' | 'hatched' | 'transferred';
 export type EggSource = 'internal' | 'external' | 'mixed';
 
+export interface IncubatorEggAllocation {
+  productionId: number;
+  date: string;
+  count: number;
+}
+
 export interface IncubatorEggSourceEntry {
   sourceType: 'internal' | 'external';
   sourceName?: string;
   eggCount: number;
   eggCost?: number;
+  deductedFromProduction?: boolean;
+  allocatedRows?: IncubatorEggAllocation[];
 }
 
 export interface IncubatorBatch {

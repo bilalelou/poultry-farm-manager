@@ -59,11 +59,19 @@ export const settingsCreateSchema = z.object({
   currencySymbol: nonEmptyStr(16),
 });
 
+const incubatorEggAllocationSchema = z.object({
+  productionId: posInt,
+  date: dateStr,
+  count: nonNegInt,
+});
+
 const incubatorEggSourceEntrySchema = z.object({
   sourceType: z.enum(['internal', 'external']),
   sourceName: str(160).optional(),
   eggCount: nonNegInt.max(1_000_000),
   eggCost: nonNegNum.optional(),
+  deductedFromProduction: z.boolean().optional(),
+  allocatedRows: z.array(incubatorEggAllocationSchema).max(200).optional(),
 });
 
 export const incubatorBatchCreateSchema = z.object({

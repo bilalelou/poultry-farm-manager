@@ -8,6 +8,7 @@ import { Card, Badge, Modal, LoadingSpinner, ConfirmDialog } from '@/components/
 import VaccinationScheduleCard from '@/components/VaccinationScheduleCard';
 import { db, getSettings, extractUserErrorMessage } from '@/lib/db';
 import {
+  applyInternalEggDeductionsForBatch,
   clampPercent,
   formatEggSourcesDisplay,
   getBatchFlockSyncStatus,
@@ -21,11 +22,13 @@ import EggSourcesEditor from '@/components/incubator/EggSourcesEditor';
 import { resolveLinkedVaccinationTargets } from '@/lib/vaccination-helpers';
 import type {
   BatchStatus,
+  DailyProduction,
   FlockGroup,
   FlockMovement,
   IncubatorBatch,
   IncubatorEggSourceEntry,
   RearingBatch,
+  Sale,
   Settings,
   VaccinationRecord,
 } from '@/lib/types';
@@ -54,6 +57,9 @@ export default function IncubatorDetailPage({ params }: { params: Promise<{ id: 
   const [flockMovements, setFlockMovements] = useState<FlockMovement[]>([]);
   const [rearingBatches, setRearingBatches] = useState<RearingBatch[]>([]);
   const [vaccinations, setVaccinations] = useState<VaccinationRecord[]>([]);
+  const [productions, setProductions] = useState<DailyProduction[]>([]);
+  const [sales, setSales] = useState<Sale[]>([]);
+  const [deductionStrategy, setDeductionStrategy] = useState<'newest' | 'oldest'>('newest');
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [savingAction, setSavingAction] = useState(false);
@@ -92,15 +98,17 @@ export default function IncubatorDetailPage({ params }: { params: Promise<{ id: 
   });
 
   const fetchSnapshot = useCallback(async () => {
-    const [s, b, fg, fm, rb, vax] = await Promise.all([
+    const [s, b, fg, fm, rb, vax, prods, sl] = await Promise.all([
       getSettings(),
       db.incubatorBatches.get(id),
       db.flockGroups.toArray(),
       db.flockMovements.toArray(),
       db.rearingBatches.toArray(),
       db.vaccinationRecords.toArray(),
+      db.dailyProduction.toArray(),
+      db.sales.toArray(),
     ]);
-    return { s, b, fg, fm, rb, vax };
+    return { s, b, fg, fm, rb, vax, prods, sl };
   }, [id]);
 
   const applySnapshot = useCallback(
@@ -111,6 +119,8 @@ export default function IncubatorDetailPage({ params }: { params: Promise<{ id: 
       fm,
       rb,
       vax,
+      prods,
+      sl,
     }: {
       s: Settings;
       b?: IncubatorBatch;
@@ -118,12 +128,16 @@ export default function IncubatorDetailPage({ params }: { params: Promise<{ id: 
       fm: FlockMovement[];
       rb: RearingBatch[];
       vax: VaccinationRecord[];
+      prods: DailyProduction[];
+      sl: Sale[];
     }) => {
       setSettings(s);
       setFlockGroups(fg);
       setFlockMovements(fm);
       setRearingBatches(rb);
       setVaccinations(vax);
+      setProductions(prods);
+      setSales(sl);
       if (b) {
         setBatch(b);
         setCandlingForm({ fertilizedCount: b.fertilizedCount ?? 0 });
@@ -260,12 +274,17 @@ export default function IncubatorDetailPage({ params }: { params: Promise<{ id: 
 
     setSavingAction(true);
     try {
+      const deductionRes = await applyInternalEggDeductionsForBatch(
+        sourceSummary.normalizedSources,
+        editForm.batchCode,
+        deductionStrategy
+      );
       await db.incubatorBatches.update(batch.id, {
         batchCode: editForm.batchCode,
         startDate: editForm.startDate,
         eggCount,
         eggSource,
-        eggSources: sourceSummary.normalizedSources,
+        eggSources: deductionRes.updatedEntries,
         eggCost,
         electricityCost: Number(editForm.electricityCost),
         cleaningCost: Number(editForm.cleaningCost),
@@ -800,6 +819,11 @@ export default function IncubatorDetailPage({ params }: { params: Promise<{ id: 
           <EggSourcesEditor
             entries={editForm.eggSources}
             currencySymbol={sym}
+            productions={productions}
+            sales={sales}
+            batchCode={editForm.batchCode}
+            deductionStrategy={deductionStrategy}
+            onStrategyChange={setDeductionStrategy}
             onChange={(entries) => {
               const s = summarizeEggSources(entries);
               setEditForm((p) => ({

@@ -6,6 +6,7 @@ import AppShell from '@/components/AppShell';
 import { Card, Badge, Modal, EmptyState, LoadingSpinner, ConfirmDialog } from '@/components/ui';
 import { db, getSettings, extractUserErrorMessage } from '@/lib/db';
 import {
+  applyInternalEggDeductionsForBatch,
   clampPercent,
   formatEggSourcesDisplay,
   getBatchFlockSyncStatus,
@@ -22,11 +23,13 @@ import {
 } from '@/lib/vaccination-helpers';
 import type {
   BatchStatus,
+  DailyProduction,
   FlockGroup,
   FlockMovement,
   IncubatorBatch,
   IncubatorEggSourceEntry,
   RearingBatch,
+  Sale,
   Settings,
   VaccinationRecord,
 } from '@/lib/types';
@@ -64,6 +67,9 @@ export default function IncubatorPage() {
   const [flockMovements, setFlockMovements] = useState<FlockMovement[]>([]);
   const [rearingBatches, setRearingBatches] = useState<RearingBatch[]>([]);
   const [vaccinations, setVaccinations] = useState<VaccinationRecord[]>([]);
+  const [productions, setProductions] = useState<DailyProduction[]>([]);
+  const [sales, setSales] = useState<Sale[]>([]);
+  const [deductionStrategy, setDeductionStrategy] = useState<'newest' | 'oldest'>('newest');
   const [settings, setSettings] = useState<Settings | null>(null);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<BatchStatus | 'all'>('all');
@@ -105,15 +111,17 @@ export default function IncubatorPage() {
   const [deleteTargetId, setDeleteTargetId] = useState<number | null>(null);
 
   const fetchSnapshot = useCallback(async () => {
-    const [s, b, fg, fm, rb, vax] = await Promise.all([
+    const [s, b, fg, fm, rb, vax, prods, sl] = await Promise.all([
       getSettings(),
       db.incubatorBatches.orderBy('startDate').reverse().toArray(),
       db.flockGroups.toArray(),
       db.flockMovements.toArray(),
       db.rearingBatches.toArray(),
       db.vaccinationRecords.toArray(),
+      db.dailyProduction.toArray(),
+      db.sales.toArray(),
     ]);
-    return { s, b, fg, fm, rb, vax };
+    return { s, b, fg, fm, rb, vax, prods, sl };
   }, []);
 
   const applySnapshot = useCallback(
@@ -124,6 +132,8 @@ export default function IncubatorPage() {
       fm,
       rb,
       vax,
+      prods,
+      sl,
     }: {
       s: Settings;
       b: IncubatorBatch[];
@@ -131,6 +141,8 @@ export default function IncubatorPage() {
       fm: FlockMovement[];
       rb: RearingBatch[];
       vax: VaccinationRecord[];
+      prods: DailyProduction[];
+      sl: Sale[];
     }) => {
       setSettings(s);
       setBatches(b);
@@ -138,6 +150,8 @@ export default function IncubatorPage() {
       setFlockMovements(fm);
       setRearingBatches(rb);
       setVaccinations(vax);
+      setProductions(prods);
+      setSales(sl);
       setLoading(false);
     },
     []
@@ -252,13 +266,20 @@ export default function IncubatorPage() {
       hatched !== undefined && hatched > 0 ? Math.round((totalCost / hatched) * 100) / 100 : undefined;
 
     try {
+      const deductionRes = await applyInternalEggDeductionsForBatch(
+        sourceSummary.normalizedSources,
+        form.batchCode,
+        deductionStrategy
+      );
+      const finalSources = deductionRes.updatedEntries;
+
       if (editingBatchId) {
         await db.incubatorBatches.update(editingBatchId, {
           batchCode: form.batchCode,
           startDate: form.startDate,
           eggCount,
           eggSource,
-          eggSources: sourceSummary.normalizedSources,
+          eggSources: finalSources,
           eggCost,
           electricityCost: Number(form.electricityCost),
           cleaningCost: Number(form.cleaningCost),
@@ -278,7 +299,7 @@ export default function IncubatorPage() {
           startDate: form.startDate,
           eggCount,
           eggSource,
-          eggSources: sourceSummary.normalizedSources,
+          eggSources: finalSources,
           eggCost,
           electricityCost: Number(form.electricityCost),
           cleaningCost: Number(form.cleaningCost),
@@ -297,7 +318,14 @@ export default function IncubatorPage() {
 
       setShowForm(false);
       await loadData();
-      showToast('success', editingBatchId ? 'تم تحديث معطيات الدفعة بنجاح' : 'تم إنشاء دفعة الفقاسة بنجاح');
+      const deductNote =
+        deductionRes.totalDeducted > 0
+          ? ` وتم اقتطاع ${deductionRes.totalDeducted} بيضة من مخزون الإنتاج اليومي.`
+          : '';
+      showToast(
+        'success',
+        (editingBatchId ? 'تم تحديث معطيات الدفعة بنجاح' : 'تم إنشاء دفعة الفقاسة بنجاح') + deductNote
+      );
     } catch (err) {
       console.error(err);
       showToast('error', extractUserErrorMessage(err, 'تعذر حفظ بيانات دفعة الفقاسة'));
@@ -733,6 +761,16 @@ export default function IncubatorPage() {
                           <span className="font-bold text-slate-800 block">
                             {batch.eggCount} بيضة ({formatEggSourcesDisplay(batch)})
                           </span>
+                          {Array.isArray(batch.eggSources) &&
+                            batch.eggSources.some((s) => Array.isArray(s.allocatedRows) && s.allocatedRows.length > 0) && (
+                              <span className="text-[10px] text-purple-700 font-medium block mt-1">
+                                ✓ مقتطع من الإنتاج:{' '}
+                                {batch.eggSources
+                                  .flatMap((s) => s.allocatedRows || [])
+                                  .map((r) => `${formatDate(r.date)} (${r.count})`)
+                                  .join(' • ')}
+                              </span>
+                            )}
                         </div>
                         <div className="bg-slate-50 rounded-lg p-2.5 border border-slate-100">
                           <span className="text-slate-400 block">💰 التكلفة الإجمالية</span>
@@ -996,6 +1034,11 @@ export default function IncubatorPage() {
           <EggSourcesEditor
             entries={form.eggSources}
             currencySymbol={sym}
+            productions={productions}
+            sales={sales}
+            batchCode={form.batchCode}
+            deductionStrategy={deductionStrategy}
+            onStrategyChange={setDeductionStrategy}
             onChange={(entries) => {
               const s = summarizeEggSources(entries);
               setForm((p) => ({

@@ -1249,13 +1249,29 @@ export default function ProductionPage() {
                     const hasMin = typeof p.minTemp === 'number' && Number.isFinite(p.minTemp);
                     const hasMax = typeof p.maxTemp === 'number' && Number.isFinite(p.maxTemp);
                     return (
-                      <tr key={p.id}>
+                      <tr key={p.id} className={p.incubatorEggs > 0 ? 'bg-purple-50/50' : undefined}>
                         <td className="font-medium">{formatDate(p.date)}</td>
                         <td>{p.activeHenCount}</td>
                         <td className={p.dailyMortality > 0 ? 'text-red-600 font-bold' : ''}>{p.dailyMortality}</td>
                         <td className="font-bold">{p.totalEggsCollected}</td>
                         <td>{p.brokenEggs}</td>
-                        <td>{p.incubatorEggs}</td>
+                        <td>
+                          {p.incubatorEggs > 0 ? (
+                            <div className="flex flex-col items-start gap-0.5">
+                              <Badge color="purple">🐣 تفقيس ({p.incubatorEggs})</Badge>
+                              {p.notes && p.notes.includes('تفقيس') && (
+                                <span className="text-[10px] text-purple-700 font-medium leading-tight">
+                                  {p.notes
+                                    .split('|')
+                                    .filter((seg) => seg.includes('تفقيس'))
+                                    .join(' • ')}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-slate-400">0</span>
+                          )}
+                        </td>
                         <td>{p.personalUse}</td>
                         <td className="font-bold text-emerald-600">{p.netSaleableEggs}</td>
                         <td>

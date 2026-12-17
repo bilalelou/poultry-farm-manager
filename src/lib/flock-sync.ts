@@ -122,6 +122,88 @@ export function computeProductionEggSaleStatuses<
   return result;
 }
 
+export interface IncubationRowAllocation {
+  productionId: number;
+  date: string;
+  takenCount: number;
+  previousIncubatorEggs: number;
+  newIncubatorEggs: number;
+  newNetSaleableEggs: number;
+  notes: string;
+}
+
+/**
+ * تحديد واقتطاع البيض الداخلي المخصص للتفقيس من صفوف الإنتاج اليومي غير المباعة،
+ * مع تحديث حقل incubatorEggs و netSaleableEggs وإضافة وسم الدفعة لتمييز الصف في جدول الإنتاج.
+ */
+export function planInternalEggAllocations(
+  productions: DailyProduction[],
+  sales: Array<Pick<Sale, 'type' | 'quantity' | 'unitType'>>,
+  neededEggs: number,
+  batchCode: string,
+  strategy: 'newest' | 'oldest' = 'newest',
+  manualCountsById?: Record<number, number>
+): { allocations: IncubationRowAllocation[]; allocatedTotal: number; shortfall: number } {
+  const target = Math.max(0, Math.round(Number(neededEggs) || 0));
+  if (target === 0) {
+    return { allocations: [], allocatedTotal: 0, shortfall: 0 };
+  }
+
+  const saleStatuses = computeProductionEggSaleStatuses(productions, sales);
+  const eligible = productions
+    .filter((p) => typeof p.id === 'number' && p.id > 0)
+    .map((row) => ({
+      row,
+      available: saleStatuses.get(row)?.remainingCount ?? Math.max(0, row.netSaleableEggs || 0),
+    }))
+    .filter((x) => x.available > 0);
+
+  const ordered = manualCountsById
+    ? eligible
+    : [...eligible].sort((a, b) =>
+        strategy === 'oldest'
+          ? a.row.date.localeCompare(b.row.date) || (a.row.id ?? 0) - (b.row.id ?? 0)
+          : b.row.date.localeCompare(a.row.date) || (b.row.id ?? 0) - (a.row.id ?? 0)
+      );
+
+  let remainingNeeded = target;
+  const allocations: IncubationRowAllocation[] = [];
+
+  for (const { row, available } of ordered) {
+    if (!manualCountsById && remainingNeeded <= 0) break;
+    const requested = manualCountsById
+      ? Math.max(0, Math.round(Number(manualCountsById[row.id!]) || 0))
+      : remainingNeeded;
+    const take = Math.min(available, requested);
+    if (take <= 0) continue;
+
+    const prevInc = row.incubatorEggs || 0;
+    const newIncubatorEggs = prevInc + take;
+    const newNetSaleableEggs = Math.max(0, (row.netSaleableEggs || 0) - take);
+    const tag = `تفقيس ${batchCode} (${take} بيضة)`;
+    const existingNotes = (row.notes || '').trim();
+    const notes = existingNotes ? `${existingNotes} | ${tag}` : tag;
+
+    allocations.push({
+      productionId: row.id!,
+      date: row.date,
+      takenCount: take,
+      previousIncubatorEggs: prevInc,
+      newIncubatorEggs,
+      newNetSaleableEggs,
+      notes,
+    });
+    remainingNeeded = Math.max(0, remainingNeeded - take);
+  }
+
+  const allocatedTotal = allocations.reduce((s, a) => s + a.takenCount, 0);
+  return {
+    allocations,
+    allocatedTotal,
+    shortfall: Math.max(0, target - allocatedTotal),
+  };
+}
+
 /**
  * حساب صافي البيض القابل للبيع ونسبة الإنتاج اليومية بدقة
  */

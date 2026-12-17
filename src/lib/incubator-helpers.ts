@@ -4,6 +4,7 @@
 
 import { db, getSettings } from './db';
 import { logSystemEvent } from './logger';
+import { planInternalEggAllocations } from './flock-sync';
 import type {
   EggSource,
   FlockGroup,
@@ -72,6 +73,8 @@ export function normalizeEggSourcesForForm(
       sourceName: s.sourceName || (s.sourceType === 'internal' ? 'إنتاج المزرعة' : 'شراء خارجي'),
       eggCount: Math.max(0, Math.round(Number(s.eggCount) || 0)),
       eggCost: Math.max(0, Math.round((Number(s.eggCost) || 0) * 100) / 100),
+      deductedFromProduction: s.deductedFromProduction,
+      allocatedRows: s.allocatedRows,
     }));
   }
   const count = Math.max(0, Math.round(Number(batch?.eggCount) || 0));
@@ -100,6 +103,8 @@ export function summarizeEggSources(entries: IncubatorEggSourceEntry[]): {
         (e.sourceName || '').trim() || (e.sourceType === 'internal' ? 'إنتاج المزرعة' : 'شراء خارجي'),
       eggCount: Math.max(0, Math.round(Number(e.eggCount) || 0)),
       eggCost: Math.max(0, Math.round((Number(e.eggCost) || 0) * 100) / 100),
+      ...(e.deductedFromProduction !== undefined ? { deductedFromProduction: e.deductedFromProduction } : {}),
+      ...(Array.isArray(e.allocatedRows) && e.allocatedRows.length > 0 ? { allocatedRows: e.allocatedRows } : {}),
     }))
     .filter((e) => e.eggCount > 0 || (e.eggCost ?? 0) > 0);
 
@@ -127,6 +132,105 @@ export function formatEggSourcesDisplay(
   if (batch.eggSource === 'internal') return 'إنتاج داخلي';
   if (batch.eggSource === 'mixed') return 'مصادر متعددة';
   return 'شراء خارجي';
+}
+
+/**
+ * اقتطاع البيض الداخلي المخصص للتفقيس تلقائياً من صفوف الإنتاج اليومي في قاعدة البيانات
+ * وتوثيق الصفوف التي تم الأخذ منها داخل بيانات المصدر، دون تكرار الاقتطاع عند التعديل.
+ */
+export async function applyInternalEggDeductionsForBatch(
+  entries: IncubatorEggSourceEntry[],
+  batchCode: string,
+  strategy: 'newest' | 'oldest' = 'newest',
+  manualCountsById?: Record<number, number>
+): Promise<{
+  updatedEntries: IncubatorEggSourceEntry[];
+  totalDeducted: number;
+  shortfall: number;
+  affectedDates: string[];
+}> {
+  const pendingIndices = entries
+    .map((e, idx) => ({ e, idx }))
+    .filter(({ e }) => {
+      if (e.sourceType !== 'internal' || e.eggCount <= 0) return false;
+      const alreadyAllocated = Array.isArray(e.allocatedRows)
+        ? e.allocatedRows.reduce((s, r) => s + (r.count || 0), 0)
+        : 0;
+      if (e.deductedFromProduction && alreadyAllocated >= e.eggCount) return false;
+      return true;
+    });
+
+  if (pendingIndices.length === 0) {
+    return { updatedEntries: entries, totalDeducted: 0, shortfall: 0, affectedDates: [] };
+  }
+
+  const [productions, sales] = await Promise.all([
+    db.dailyProduction.toArray(),
+    db.sales.toArray(),
+  ]);
+
+  let currentProds = [...productions];
+  const updatedEntries = entries.map((e) => ({
+    ...e,
+    allocatedRows: e.allocatedRows ? [...e.allocatedRows] : undefined,
+  }));
+  let totalDeducted = 0;
+  let totalShortfall = 0;
+  const affectedDates: string[] = [];
+
+  for (const { idx } of pendingIndices) {
+    const entry = updatedEntries[idx];
+    const alreadyAllocated = Array.isArray(entry.allocatedRows)
+      ? entry.allocatedRows.reduce((s, r) => s + (r.count || 0), 0)
+      : 0;
+    const neededDelta = entry.deductedFromProduction
+      ? Math.max(0, entry.eggCount - alreadyAllocated)
+      : entry.eggCount;
+
+    if (neededDelta <= 0) continue;
+
+    const plan = planInternalEggAllocations(
+      currentProds,
+      sales,
+      neededDelta,
+      batchCode,
+      strategy,
+      manualCountsById
+    );
+
+    for (const alloc of plan.allocations) {
+      await db.dailyProduction.update(alloc.productionId, {
+        incubatorEggs: alloc.newIncubatorEggs,
+        netSaleableEggs: alloc.newNetSaleableEggs,
+        notes: alloc.notes,
+      });
+      currentProds = currentProds.map((p) =>
+        p.id === alloc.productionId
+          ? {
+              ...p,
+              incubatorEggs: alloc.newIncubatorEggs,
+              netSaleableEggs: alloc.newNetSaleableEggs,
+              notes: alloc.notes,
+            }
+          : p
+      );
+      if (!affectedDates.includes(alloc.date)) {
+        affectedDates.push(alloc.date);
+      }
+    }
+
+    const newRows = plan.allocations.map((a) => ({
+      productionId: a.productionId,
+      date: a.date,
+      count: a.takenCount,
+    }));
+    entry.allocatedRows = [...(entry.allocatedRows || []), ...newRows];
+    entry.deductedFromProduction = true;
+    totalDeducted += plan.allocatedTotal;
+    totalShortfall += plan.shortfall;
+  }
+
+  return { updatedEntries, totalDeducted, shortfall: totalShortfall, affectedDates };
 }
 
 /**
