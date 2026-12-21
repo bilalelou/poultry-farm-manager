@@ -12,6 +12,7 @@ import {
   getActiveLayingHensFromFlock,
   applyDailyMortalityToFlock,
   computeEggInventorySummary,
+  mergeDailyProductionRecords,
   parseOptionalTemperature,
 } from '@/lib/flock-sync';
 import {
@@ -141,7 +142,8 @@ export default function DashboardPage() {
     const productions = rawProductions.filter(p => isWithinDateRange(p.date, startDate, endDate));
     const batches = rawBatches.filter(b => isWithinDateRange(b.startDate, startDate, endDate));
     const rearingBatches = rawRearingBatches.filter(r => isWithinDateRange(r.startDate, startDate, endDate));
-    const payableDebts = rawPayableDebts.filter(d => isWithinDateRange(d.date, startDate, endDate));
+    // إظهار كافة الديون التي ما زالت غير مسددة بغض النظر عن فلتر التاريخ حتى لا تختفي الديون القديمة
+    const payableDebts = rawPayableDebts;
 
     // حساب نسبة النفوق الفعلية من دفعات التربية وسجلات الإنتاج اليومي ضمن الفترة
     let totalRearingDeaths = 0;
@@ -275,28 +277,48 @@ export default function DashboardPage() {
       return;
     }
 
+    const existing = rawProductions.find(p => p.date === eggForm.date);
     const net = eggForm.totalEggsCollected - eggForm.brokenEggs - eggForm.incubatorEggs - eggForm.personalUse;
     const rate = eggForm.activeHenCount > 0 ? (eggForm.totalEggsCollected / eggForm.activeHenCount) * 100 : 0;
     const ok = await runAction(
       async () => {
-        await db.dailyProduction.add({
-          date: eggForm.date,
-          activeHenCount: eggForm.activeHenCount,
-          dailyMortality: eggForm.dailyMortality,
-          totalEggsCollected: eggForm.totalEggsCollected,
-          brokenEggs: eggForm.brokenEggs,
-          incubatorEggs: eggForm.incubatorEggs,
-          personalUse: eggForm.personalUse,
-          minTemp: parsedMinTemp,
-          maxTemp: parsedMaxTemp,
-          netSaleableEggs: Math.max(0, net),
-          productionRate: Math.round(rate * 10) / 10,
-        });
+        if (existing?.id) {
+          const merged = mergeDailyProductionRecords(existing, {
+            activeHenCount: eggForm.activeHenCount,
+            dailyMortality: eggForm.dailyMortality,
+            totalEggsCollected: eggForm.totalEggsCollected,
+            brokenEggs: eggForm.brokenEggs,
+            incubatorEggs: eggForm.incubatorEggs,
+            personalUse: eggForm.personalUse,
+            minTemp: parsedMinTemp,
+            maxTemp: parsedMaxTemp,
+          });
+          await db.dailyProduction.update(existing.id, merged);
+        } else {
+          await db.dailyProduction.add({
+            date: eggForm.date,
+            activeHenCount: eggForm.activeHenCount,
+            dailyMortality: eggForm.dailyMortality,
+            totalEggsCollected: eggForm.totalEggsCollected,
+            brokenEggs: eggForm.brokenEggs,
+            incubatorEggs: eggForm.incubatorEggs,
+            personalUse: eggForm.personalUse,
+            minTemp: parsedMinTemp,
+            maxTemp: parsedMaxTemp,
+            netSaleableEggs: Math.max(0, net),
+            productionRate: Math.round(rate * 10) / 10,
+          });
+        }
         if (eggForm.dailyMortality > 0) {
           await applyDailyMortalityToFlock(eggForm.dailyMortality, eggForm.date, 'نفوق مسجل من لوحة القيادة');
         }
       },
-      { successMessage: 'تم تسجيل الإنتاج اليومي بنجاح', errorMessage: 'تعذر حفظ سجل الإنتاج' }
+      {
+        successMessage: existing?.id
+          ? 'تم دمج الإنتاج الجديد مع سجل اليوم بنجاح'
+          : 'تم تسجيل الإنتاج اليومي بنجاح',
+        errorMessage: 'تعذر حفظ سجل الإنتاج',
+      }
     );
     if (ok) {
       setShowEggModal(false);
@@ -307,9 +329,10 @@ export default function DashboardPage() {
 
   async function saveExpense() {
     if (!expenseForm.description.trim()) return;
+    const total = expenseForm.quantity * expenseForm.unitPrice;
     const ok = await runAction(
-      () =>
-        db.expenses.add({
+      async () => {
+        const createdId = await db.expenses.add({
           date: expenseForm.date,
           scope: 'general',
           type: 'operational',
@@ -317,8 +340,33 @@ export default function DashboardPage() {
           description: expenseForm.description,
           quantity: expenseForm.quantity,
           unitPrice: expenseForm.unitPrice,
-          total: expenseForm.quantity * expenseForm.unitPrice,
-        }),
+          total,
+        });
+        if (expenseForm.category === 'feed') {
+          const desc = expenseForm.description;
+          const kgMatch = desc.match(/(\d+(?:\.\d+)?)\s*(?:كغ|كيلو|kg)/i);
+          const qtyKg = kgMatch
+            ? Number(kgMatch[1]) * (expenseForm.quantity > 1 && desc.includes('كيس') ? expenseForm.quantity : 1)
+            : expenseForm.unitPrice >= 100
+              ? expenseForm.quantity * 50
+              : expenseForm.quantity;
+          if (qtyKg > 0) {
+            await db.feedMovements.add({
+              date: expenseForm.date,
+              movementType: 'purchase',
+              feedType: desc.includes('بادي') || desc.includes('ديمارج')
+                ? 'starter'
+                : desc.includes('نامي')
+                  ? 'grower'
+                  : 'layer',
+              quantityKg: qtyKg,
+              cost: total,
+              expenseId: typeof createdId === 'number' ? createdId : undefined,
+              notes: desc || 'شراء علف من لوحة القيادة',
+            });
+          }
+        }
+      },
       { successMessage: 'تم حفظ المصروف بنجاح', errorMessage: 'تعذر حفظ المصروف' }
     );
     if (ok) {
@@ -588,7 +636,7 @@ export default function DashboardPage() {
             </div>
             <div className="flex flex-col gap-2 w-full">
               {debtCategories.length === 0 ? (
-                <span className="text-sm text-slate-400">لا توجد ديون مسجلة في هذه الفترة</span>
+                <span className="text-sm text-slate-400">لا توجد ديون غير مسددة حالياً</span>
               ) : (
                 debtCategories.map((cat, i) => (
                   <div key={cat.name} className="flex items-center justify-between gap-2 text-sm">

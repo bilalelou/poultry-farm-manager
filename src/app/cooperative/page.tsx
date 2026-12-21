@@ -188,6 +188,7 @@ export default function CooperativePage() {
           legalReserveRate: p.legalReserveRate ?? 10,
           notes: p.notes || '',
           foundingDocsConfig: p.foundingDocsConfig ?? undefined,
+          governmentSupport: p.governmentSupport ?? undefined,
         });
       }
       setMembers(mems);
@@ -657,17 +658,41 @@ export default function CooperativePage() {
                 <p className="text-slate-600">برامج المواكبة والتكوين ودعم التعاونيات الحديثة.</p>
               </div>
             </div>
-            <div>
-              <label className="block text-xs font-bold text-emerald-900 mb-1">
-                ملاحظات الدعم والإعانات المتاحة حالياً للتعاونية
-              </label>
-              <textarea
-                rows={2}
-                value={profile.notes || ''}
-                onChange={e => setProfile(p => ({ ...p, notes: e.target.value }))}
-                placeholder="سجل هنا برامج الدعم المفتوحة حالياً أو مواعيد تقديم الملفات..."
-                className="w-full px-3 py-2 border border-emerald-200 rounded-lg bg-white text-sm"
-              />
+            <div className="bg-white/90 rounded-xl border border-emerald-200 p-3 text-xs space-y-2">
+              <p className="font-bold text-emerald-900">ملخص البرامج المحفوظة في خطط التقديم:</p>
+              {(() => {
+                const programs = normalizeCoopSupportPrograms(profile.governmentSupport);
+                const statusLabels: Record<string, string> = {
+                  not_started: 'لم يبدأ',
+                  preparing: 'قيد التحضير',
+                  submitted: 'تم الإيداع',
+                  approved: 'مقبول',
+                  rejected: 'مرفوض',
+                };
+                return programs.length === 0 ? (
+                  <p className="text-slate-500">لا توجد برامج دعم مسجلة بعد — اضغط «فتح خطط التقديم» لإضافتها.</p>
+                ) : (
+                  <div className="grid md:grid-cols-2 gap-2">
+                    {programs.slice(0, 4).map((prog) => {
+                      const doneCount = prog.steps.filter((s) => s.done).length;
+                      return (
+                        <div key={prog.id} className="rounded-lg border border-emerald-100 bg-emerald-50/40 px-3 py-2 flex flex-col gap-0.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-slate-800 truncate">{prog.title}</span>
+                            <Badge color={prog.status === 'approved' ? 'green' : prog.status === 'submitted' ? 'blue' : prog.status === 'preparing' ? 'amber' : prog.status === 'rejected' ? 'red' : 'slate'}>
+                              {statusLabels[prog.status] || prog.status}
+                            </Badge>
+                          </div>
+                          <span className="text-[11px] text-slate-600">
+                            {prog.agency} • الإنجاز: {doneCount}/{prog.steps.length} خطوة
+                          </span>
+                          {prog.notes && <span className="text-[11px] text-emerald-800 line-clamp-1">{prog.notes}</span>}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
             </div>
           </Card>
 

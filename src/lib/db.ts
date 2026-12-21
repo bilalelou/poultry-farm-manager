@@ -27,6 +27,7 @@ import type {
   SystemLog,
   FlockMovement,
   VaccinationRecord,
+  Alert,
 } from './types';
 import { db as localDexieDb } from './db-local';
 import { logSystemEvent } from './logger';
@@ -264,10 +265,9 @@ function createTableHandler<T extends { id?: number }>(
           }
         },
         delete: async (): Promise<unknown> => {
-          if (fallbackTable.where) {
-            return await fallbackTable.where(key).equals(val as never).delete();
-          }
-          return undefined;
+          return await fetchApi(`${resource}&${encodeURIComponent(key)}=${encodeURIComponent(String(val))}`, {
+            method: 'DELETE',
+          });
         },
       }),
     }),
@@ -313,7 +313,7 @@ export const db = {
   systemLogs: createTableHandler<SystemLog>('systemLogs'),
   flockMovements: createTableHandler<FlockMovement>('flockMovements'),
   vaccinationRecords: createTableHandler<VaccinationRecord>('vaccinationRecords'),
-  alerts: localDexieDb.alerts,
+  alerts: createTableHandler<Alert>('alerts', localDexieDb.alerts),
 };
 
 export async function getSettings(): Promise<Settings> {

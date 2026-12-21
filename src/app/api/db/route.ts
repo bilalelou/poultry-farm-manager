@@ -458,6 +458,22 @@ export async function GET(request: Request) {
         const items = await prisma.vaccinationRecord.findMany({ orderBy: { date: 'desc' } });
         return NextResponse.json(items);
       }
+      case 'alerts': {
+        const rawRelatedBatchId = searchParams.get('relatedBatchId');
+        let relatedBatchId: number | undefined;
+        if (rawRelatedBatchId !== null && rawRelatedBatchId !== '') {
+          const validId = parsePositiveIntId(rawRelatedBatchId);
+          if (!validId) {
+            return NextResponse.json({ error: 'معرّف الدفعة (relatedBatchId) غير صالح' }, { status: 400 });
+          }
+          relatedBatchId = validId;
+        }
+        const items = await prisma.alert.findMany({
+          where: relatedBatchId ? { relatedBatchId } : undefined,
+          orderBy: [{ date: 'desc' }, { id: 'desc' }],
+        });
+        return NextResponse.json(items);
+      }
       default:
         return NextResponse.json({ error: 'Unknown resource' }, { status: 400 });
     }
@@ -612,6 +628,10 @@ export async function POST(request: Request) {
         const item = await prisma.vaccinationRecord.create({ data: body });
         return NextResponse.json(item);
       }
+      case 'alerts': {
+        const item = await prisma.alert.create({ data: body });
+        return NextResponse.json(item);
+      }
       default:
         return NextResponse.json({ error: 'Unknown resource' }, { status: 400 });
     }
@@ -658,6 +678,10 @@ export async function PUT(request: Request) {
         const updated = await prisma.rearingBatch.update({ where: { id }, data: cleanData });
         return NextResponse.json(updated);
       }
+      case 'rearingWeeklyLogs': {
+        const updated = await prisma.rearingWeeklyLog.update({ where: { id }, data: cleanData });
+        return NextResponse.json(updated);
+      }
       case 'dailyProduction': {
         const updated = await prisma.dailyProduction.update({ where: { id }, data: cleanData });
         return NextResponse.json(updated);
@@ -697,6 +721,10 @@ export async function PUT(request: Request) {
           } as never,
           include: { months: { orderBy: { month: 'asc' } } },
         });
+        return NextResponse.json(updated);
+      }
+      case 'expansionPlanMonths': {
+        const updated = await prisma.expansionPlanMonth.update({ where: { id }, data: cleanData });
         return NextResponse.json(updated);
       }
       case 'cooperativeProfile': {
@@ -747,6 +775,10 @@ export async function PUT(request: Request) {
         const updated = await prisma.vaccinationRecord.update({ where: { id }, data: cleanData });
         return NextResponse.json(updated);
       }
+      case 'alerts': {
+        const updated = await prisma.alert.update({ where: { id }, data: cleanData });
+        return NextResponse.json(updated);
+      }
       default:
         return NextResponse.json({ error: 'Unknown resource' }, { status: 400 });
     }
@@ -764,8 +796,60 @@ export async function DELETE(request: Request) {
   if (auth instanceof NextResponse) return auth;
 
   if (!clearAll) {
-    const validId = parsePositiveIntId(searchParams.get('id'));
+    const rawId = searchParams.get('id');
+    const validId = parsePositiveIntId(rawId);
     if (!validId) {
+      // دعم الحذف المجمّع الآمن عبر المفاتيح الأجنبية المعتمدة (where(key).equals(val).delete())
+      if (resource === 'rearingWeeklyLogs' && searchParams.has('rearingBatchId')) {
+        const batchId = parsePositiveIntId(searchParams.get('rearingBatchId'));
+        if (!batchId) return NextResponse.json({ error: 'معرّف الدفعة (rearingBatchId) غير صالح' }, { status: 400 });
+        try {
+          const result = await prisma.rearingWeeklyLog.deleteMany({ where: { rearingBatchId: batchId } });
+          return NextResponse.json({ success: true, count: result.count });
+        } catch (err: unknown) {
+          return handleDbError('DELETE', resource, err);
+        }
+      }
+      if (resource === 'expansionPlanMonths' && searchParams.has('planId')) {
+        const planId = parsePositiveIntId(searchParams.get('planId'));
+        if (!planId) return NextResponse.json({ error: 'معرّف الخطة (planId) غير صالح' }, { status: 400 });
+        try {
+          const result = await prisma.expansionPlanMonth.deleteMany({ where: { planId } });
+          return NextResponse.json({ success: true, count: result.count });
+        } catch (err: unknown) {
+          return handleDbError('DELETE', resource, err);
+        }
+      }
+      if (resource === 'payablePayments' && searchParams.has('debtId')) {
+        const debtId = parsePositiveIntId(searchParams.get('debtId'));
+        if (!debtId) return NextResponse.json({ error: 'معرّف الدين (debtId) غير صالح' }, { status: 400 });
+        try {
+          const result = await prisma.payablePayment.deleteMany({ where: { debtId } });
+          return NextResponse.json({ success: true, count: result.count });
+        } catch (err: unknown) {
+          return handleDbError('DELETE', resource, err);
+        }
+      }
+      if (resource === 'debtPayments' && searchParams.has('saleId')) {
+        const saleId = parsePositiveIntId(searchParams.get('saleId'));
+        if (!saleId) return NextResponse.json({ error: 'معرّف البيع (saleId) غير صالح' }, { status: 400 });
+        try {
+          const result = await prisma.debtPayment.deleteMany({ where: { saleId } });
+          return NextResponse.json({ success: true, count: result.count });
+        } catch (err: unknown) {
+          return handleDbError('DELETE', resource, err);
+        }
+      }
+      if (resource === 'alerts' && searchParams.has('relatedBatchId')) {
+        const relatedBatchId = parsePositiveIntId(searchParams.get('relatedBatchId'));
+        if (!relatedBatchId) return NextResponse.json({ error: 'معرّف الدفعة (relatedBatchId) غير صالح' }, { status: 400 });
+        try {
+          const result = await prisma.alert.deleteMany({ where: { relatedBatchId } });
+          return NextResponse.json({ success: true, count: result.count });
+        } catch (err: unknown) {
+          return handleDbError('DELETE', resource, err);
+        }
+      }
       return NextResponse.json({ error: 'معرّف السجل (id) غير صالح' }, { status: 400 });
     }
   }
@@ -807,6 +891,7 @@ export async function DELETE(request: Request) {
         case 'systemLogs': await prisma.systemLog.deleteMany({}); break;
         case 'flockMovements': await prisma.flockMovement.deleteMany({}); break;
         case 'vaccinationRecords': await prisma.vaccinationRecord.deleteMany({}); break;
+        case 'alerts': await prisma.alert.deleteMany({}); break;
         default:
           return NextResponse.json({ error: 'Unknown resource' }, { status: 400 });
       }
@@ -903,6 +988,10 @@ export async function DELETE(request: Request) {
       }
       case 'vaccinationRecords': {
         await prisma.vaccinationRecord.delete({ where: { id } });
+        return NextResponse.json({ success: true });
+      }
+      case 'alerts': {
+        await prisma.alert.delete({ where: { id } });
         return NextResponse.json({ success: true });
       }
       default:

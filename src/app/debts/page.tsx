@@ -181,17 +181,21 @@ export default function DebtsPage() {
     const target = debts.find(d => d.id === payForm.debtId);
     if (!target) return;
 
+    const remainingDebt = Math.max(0, Math.round((target.totalAmount - target.paidAmount) * 100) / 100);
+    if (remainingDebt <= 0) return;
+    const appliedAmt = Math.min(payAmt, remainingDebt);
+
     const ok = await runAction(
       async () => {
         await db.payablePayments.add({
           debtId: payForm.debtId,
           date: payForm.date,
-          amount: payAmt,
+          amount: appliedAmt,
           paymentMethod: payForm.paymentMethod,
           notes: payForm.notes.trim() || null,
         });
 
-        const newPaid = Math.min(target.totalAmount, Math.round((target.paidAmount + payAmt) * 100) / 100);
+        const newPaid = Math.min(target.totalAmount, Math.round((target.paidAmount + appliedAmt) * 100) / 100);
         const newStatus: PaymentStatus = newPaid >= target.totalAmount - 0.01 ? 'paid' : newPaid > 0 ? 'partial' : 'unpaid';
 
         await db.payableDebts.update(target.id!, {

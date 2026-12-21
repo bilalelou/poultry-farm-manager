@@ -64,7 +64,7 @@ function getSaleRemainingDebt(sale: Sale): number {
 
 export default function ProductionPage() {
   const mounted = useSyncExternalStore(
-    () => () => {},
+    () => () => { },
     () => true,
     () => false
   );
@@ -599,8 +599,26 @@ export default function ProductionPage() {
   }
 
   async function executeDebtPayment() {
-    const payAmt = Math.max(0, Number(payDebtForm.amount) || 0);
-    if (payAmt <= 0 || !payDebtForm.customerName.trim()) return;
+    const requestedAmt = Math.max(0, Number(payDebtForm.amount) || 0);
+    if (requestedAmt <= 0 || !payDebtForm.customerName.trim()) return;
+
+    const targetSales = (
+      payDebtForm.saleId
+        ? sales.filter(s => s.id === payDebtForm.saleId)
+        : sales.filter(s => {
+            const matchesCust = payDebtForm.customerId
+              ? s.customerId === payDebtForm.customerId
+              : (s.buyerName || '').trim() === payDebtForm.customerName.trim();
+            return matchesCust && getSaleRemainingDebt(s) > 0;
+          })
+    ).sort((a, b) => a.date.localeCompare(b.date));
+
+    const maxRemaining = Math.round(
+      targetSales.reduce((sum, s) => sum + getSaleRemainingDebt(s), 0) * 100
+    ) / 100;
+    if (maxRemaining <= 0) return;
+
+    const payAmt = Math.min(requestedAmt, maxRemaining);
 
     const ok = await runAction(
       async () => {
@@ -616,16 +634,6 @@ export default function ProductionPage() {
 
         // توزيع الدفعة على الفواتير غير الخالصة (إما فاتورة محددة أو الأقدم أولاً)
         let remainingToApply = payAmt;
-        const targetSales = payDebtForm.saleId
-          ? sales.filter(s => s.id === payDebtForm.saleId)
-          : sales
-            .filter(s => {
-              const matchesCust = payDebtForm.customerId
-                ? s.customerId === payDebtForm.customerId
-                : (s.buyerName || '').trim() === payDebtForm.customerName.trim();
-              return matchesCust && getSaleRemainingDebt(s) > 0;
-            })
-            .sort((a, b) => a.date.localeCompare(b.date));
 
         for (const s of targetSales) {
           if (remainingToApply <= 0) break;
@@ -759,7 +767,8 @@ export default function ProductionPage() {
       let key = s.customerId ? `id:${s.customerId}` : '';
       if (!key || !map.has(key)) {
         const bName = (s.buyerName || '').trim();
-        if (!bName || bName === 'بيع مباشر') continue;
+        // إخفاء مبيعات "بيع مباشر" المدفوعة بالكامل فقط، مع إظهار أي بيع آجل غير مسدد لتسويته
+        if (!bName || (bName === 'بيع مباشر' && owed <= 0)) continue;
         // مطابقة بالاسم مع زبون مسجل إن وجد
         const matchedCust = customers.find(c => c.name.trim() === bName);
         if (matchedCust) {

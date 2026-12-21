@@ -463,6 +463,16 @@ export const vaccinationRecordCreateSchema = z.object({
   notes: str(2000).nullish(),
 });
 
+export const alertCreateSchema = z.object({
+  date: dateStr,
+  type: z.enum(['info', 'warning', 'danger', 'success']),
+  category: z.enum(['incubator', 'vaccination', 'production', 'mortality', 'general']),
+  title: nonEmptyStr(240),
+  message: nonEmptyStr(2000),
+  relatedBatchId: posInt.nullish(),
+  isRead: z.boolean().optional(),
+});
+
 export const DB_CREATE_SCHEMAS = {
   settings: settingsCreateSchema,
   incubatorBatches: incubatorBatchCreateSchema,
@@ -488,6 +498,7 @@ export const DB_CREATE_SCHEMAS = {
   cooperativeMeetings: cooperativeMeetingCreateSchema,
   systemLogs: systemLogCreateSchema,
   vaccinationRecords: vaccinationRecordCreateSchema,
+  alerts: alertCreateSchema,
 } as const;
 
 export const DB_UPDATE_SCHEMAS = {
@@ -523,6 +534,7 @@ export const DB_UPDATE_SCHEMAS = {
   cooperativeMeetings: cooperativeMeetingCreateSchema.partial(),
   systemLogs: systemLogCreateSchema.partial(),
   vaccinationRecords: vaccinationRecordCreateSchema.partial(),
+  alerts: alertCreateSchema.partial(),
 } as const;
 
 export type DbResourceName = keyof typeof DB_CREATE_SCHEMAS;

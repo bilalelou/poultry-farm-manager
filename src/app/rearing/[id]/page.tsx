@@ -110,9 +110,14 @@ export default function RearingDetailPage({ params }: { params: Promise<{ id: st
 
   async function saveWeeklyLog() {
     if (!batch?.id) return;
-    const remaining = lastRemaining - logForm.weeklyMortality - logForm.malesSold;
+    const remaining = Math.max(0, lastRemaining - logForm.weeklyMortality - logForm.malesSold);
+    const totalMortalityAfter = logs.reduce((s, l) => s + l.weeklyMortality, 0) + logForm.weeklyMortality;
     const totalMalesSold = logs.reduce((s, l) => s + l.malesSold, 0) + logForm.malesSold;
-    const cumMortRate = ((batch.initialChickCount - remaining - totalMalesSold) / batch.initialChickCount) * 100;
+    const nextMalesCount = Math.max(0, (batch.malesCount || 0) - logForm.malesSold);
+    const cumMortRate =
+      batch.initialChickCount > 0
+        ? Math.max(0, ((batch.initialChickCount - remaining - totalMalesSold) / batch.initialChickCount) * 100)
+        : 0;
     const totalWeeklyCost = logForm.feedCost + logForm.heatingCost + logForm.lightingCost + logForm.beddingCost + logForm.vaccinationCost + logForm.medicineCost + logForm.otherCosts;
 
     const ok = await runAction(
@@ -137,9 +142,12 @@ export default function RearingDetailPage({ params }: { params: Promise<{ id: st
           malesSaleValue: logForm.malesSaleValue,
         });
 
-        if (nextWeek >= 20) {
-          await db.rearingBatches.update(batch.id!, { status: 'completed' });
-        }
+        await db.rearingBatches.update(batch.id!, {
+          currentHealthyCount: remaining,
+          mortalityCount: totalMortalityAfter,
+          malesCount: nextMalesCount,
+          ...(nextWeek >= 20 ? { status: 'completed' } : {}),
+        });
       },
       { successMessage: `تم حفظ سجل الأسبوع ${nextWeek}`, errorMessage: 'تعذر حفظ السجل الأسبوعي' }
     );
@@ -275,7 +283,7 @@ export default function RearingDetailPage({ params }: { params: Promise<{ id: st
                 <td>{formatPercent(log.cumulativeMortalityRate)}</td>
                 <td>{log.feedConsumed.toFixed(1)}</td>
                 <td>{formatCurrency(log.feedCost, sym)}</td>
-                <td>{formatCurrency(log.heatingCost + log.beddingCost + log.vaccinationCost + log.medicineCost + log.otherCosts, sym)}</td>
+                <td>{formatCurrency(log.heatingCost + (log.lightingCost || 0) + log.beddingCost + log.vaccinationCost + log.medicineCost + log.otherCosts, sym)}</td>
                 <td className="font-bold">{formatCurrency(log.totalWeeklyCost, sym)}</td>
                 <td>{log.malesSold > 0 ? <span className="text-emerald-600">{log.malesSold} ({formatCurrency(log.malesSaleValue, sym)})</span> : '—'}</td>
               </tr>
