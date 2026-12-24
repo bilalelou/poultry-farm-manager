@@ -420,11 +420,27 @@ export async function markScheduleMilestoneStatus(params: {
 }
 
 /**
- * تحديث تاريخ أو حالة سجل تلقيح موجود
+ * تحديث بيانات سجل تلقيح أو علاج موجود (بما فيها التكلفة والحالة والتاريخ والجرعة والملاحظات)
  */
 export async function updateVaccinationRecordEntry(
   id: number,
-  updates: Partial<Pick<VaccinationRecord, 'date' | 'status' | 'cost' | 'dose' | 'notes'>>
+  updates: Partial<
+    Pick<
+      VaccinationRecord,
+      | 'date'
+      | 'recordType'
+      | 'flockGroupId'
+      | 'targetName'
+      | 'vaccineName'
+      | 'vaccineType'
+      | 'method'
+      | 'status'
+      | 'cost'
+      | 'dose'
+      | 'nextDueDate'
+      | 'notes'
+    >
+  >
 ): Promise<void> {
   await db.vaccinationRecords.update(id, updates);
 }

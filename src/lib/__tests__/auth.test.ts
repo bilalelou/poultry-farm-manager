@@ -50,7 +50,8 @@ describe('auth & session protection — نظام المصادقة والجلسا
 
     // تزوير التوقيع أو المحتوى
     const [payloadPart, sigPart] = token.split('.');
-    const tamperedSig = `${sigPart.slice(0, -1)}${sigPart.endsWith('a') ? 'b' : 'a'}`;
+    // نعدّل الحرف الأول من التوقيع لضمان تغيير بايت فعلي من HMAC (وليس البتين غير المستخدمين في آخر base64url)
+    const tamperedSig = `${sigPart[0] === 'A' ? 'B' : 'A'}${sigPart.slice(1)}`;
     expect(await verifySessionToken(`${payloadPart}.${tamperedSig}`)).toBeNull();
     expect(await verifySessionToken('invalid.token.parts')).toBeNull();
 

@@ -48,6 +48,7 @@ export default function FlockPage() {
   const [selectedHealthGroupId, setSelectedHealthGroupId] = useState<number | null>(null);
   const [vaxTypeFilter, setVaxTypeFilter] = useState<'all' | 'vaccination' | 'treatment'>('all');
   const [vaxPreset, setVaxPreset] = useState<VaccinationPreset | null>(null);
+  const [editingVax, setEditingVax] = useState<VaccinationRecord | null>(null);
   const [deleteVaxId, setDeleteVaxId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<string>('all');
@@ -848,7 +849,7 @@ export default function FlockPage() {
                   <th>الحالة</th>
                   <th>التكلفة</th>
                   <th>التذكير القادم / ملاحظات</th>
-                  <th className="text-center">حذف</th>
+                  <th className="text-center">إجراءات</th>
                 </tr>
               </thead>
               <tbody>
@@ -889,13 +890,22 @@ export default function FlockPage() {
                           {v.nextDueDate ? `القادم: ${formatDate(v.nextDueDate)}` : v.notes || '—'}
                         </td>
                         <td className="text-center">
-                          <button
-                            onClick={() => setDeleteVaxId(v.id!)}
-                            title="حذف السجل"
-                            className="p-1.5 text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          <div className="flex items-center justify-center gap-1">
+                            <button
+                              onClick={() => setEditingVax(v)}
+                              title="تعديل السجل / المبلغ"
+                              className="p-1.5 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition"
+                            >
+                              <Edit2 className="w-4 h-4" />
+                            </button>
+                            <button
+                              onClick={() => setDeleteVaxId(v.id!)}
+                              title="حذف السجل"
+                              className="p-1.5 text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-lg transition"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))
@@ -1204,10 +1214,14 @@ export default function FlockPage() {
 
       {/* Vaccination / Treatment Modal & Delete Confirm */}
       <VaccinationModal
-        isOpen={vaxPreset !== null}
-        onClose={() => setVaxPreset(null)}
+        isOpen={vaxPreset !== null || editingVax !== null}
+        onClose={() => {
+          setVaxPreset(null);
+          setEditingVax(null);
+        }}
         onSaved={loadData}
         preset={vaxPreset}
+        editingRecord={editingVax}
         flockGroups={groups}
       />
 

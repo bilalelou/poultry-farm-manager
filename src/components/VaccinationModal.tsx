@@ -2,8 +2,16 @@
 
 import { useState } from 'react';
 import { Modal } from '@/components/ui';
-import { recordVaccinationOrTreatment } from '@/lib/vaccination-helpers';
-import type { FlockGroup, VaccinationRecordType, VaccinationStatus } from '@/lib/types';
+import {
+  recordVaccinationOrTreatment,
+  updateVaccinationRecordEntry,
+} from '@/lib/vaccination-helpers';
+import type {
+  FlockGroup,
+  VaccinationRecord,
+  VaccinationRecordType,
+  VaccinationStatus,
+} from '@/lib/types';
 import { todayISO } from '@/lib/utils';
 
 export interface VaccinationPreset {
@@ -23,6 +31,7 @@ interface VaccinationModalProps {
   onClose: () => void;
   onSaved: () => Promise<void> | void;
   preset: VaccinationPreset | null;
+  editingRecord?: VaccinationRecord | null;
   flockGroups?: FlockGroup[];
   currencySymbol?: string;
 }
@@ -31,54 +40,78 @@ function VaccinationFormBody({
   onClose,
   onSaved,
   preset,
+  editingRecord,
   flockGroups = [],
   currencySymbol = 'د.م',
 }: Omit<VaccinationModalProps, 'isOpen'>) {
-  const [recordType, setRecordType] = useState<VaccinationRecordType>(preset?.recordType || 'vaccination');
+  const isEditing = Boolean(editingRecord?.id);
+  const [recordType, setRecordType] = useState<VaccinationRecordType>(
+    editingRecord?.recordType || preset?.recordType || 'vaccination'
+  );
   const [selectedGroupId, setSelectedGroupId] = useState<string>(
-    preset?.flockGroupId ? String(preset.flockGroupId) : ''
+    editingRecord?.flockGroupId
+      ? String(editingRecord.flockGroupId)
+      : preset?.flockGroupId
+        ? String(preset.flockGroupId)
+        : ''
   );
   const [targetName, setTargetName] = useState(
-    preset?.targetName || flockGroups[0]?.name || 'كامل القطيع'
+    editingRecord?.targetName || preset?.targetName || flockGroups[0]?.name || 'كامل القطيع'
   );
-  const [date, setDate] = useState(preset?.defaultDate || todayISO());
-  const [vaccineName, setVaccineName] = useState(preset?.vaccineName || '');
-  const [vaccineType, setVaccineType] = useState(preset?.vaccineType || '');
-  const [method, setMethod] = useState(preset?.method || 'ماء الشرب');
-  const [dose, setDose] = useState('');
-  const [cost, setCost] = useState(0);
-  const [status, setStatus] = useState<VaccinationStatus>('completed');
-  const [nextDueDate, setNextDueDate] = useState('');
-  const [notes, setNotes] = useState('');
+  const [date, setDate] = useState(editingRecord?.date || preset?.defaultDate || todayISO());
+  const [vaccineName, setVaccineName] = useState(
+    editingRecord?.vaccineName || preset?.vaccineName || ''
+  );
+  const [vaccineType, setVaccineType] = useState(
+    editingRecord?.vaccineType || preset?.vaccineType || ''
+  );
+  const [method, setMethod] = useState(editingRecord?.method || preset?.method || 'ماء الشرب');
+  const [dose, setDose] = useState(editingRecord?.dose || '');
+  const [cost, setCost] = useState(editingRecord?.cost ?? 0);
+  const [status, setStatus] = useState<VaccinationStatus>(editingRecord?.status || 'completed');
+  const [nextDueDate, setNextDueDate] = useState(editingRecord?.nextDueDate || '');
+  const [notes, setNotes] = useState(editingRecord?.notes || '');
   const [logExpense, setLogExpense] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   async function handleSave() {
     if (!vaccineName.trim() || !targetName.trim()) return;
     setSaving(true);
+    setErrorMsg(null);
     try {
       const groupObj = selectedGroupId ? flockGroups.find(g => g.id === Number(selectedGroupId)) : undefined;
-      await recordVaccinationOrTreatment(
-        {
-          date,
-          recordType,
-          rearingBatchId: preset?.rearingBatchId,
-          flockGroupId: groupObj?.id ?? preset?.flockGroupId,
-          targetName: groupObj ? groupObj.name : targetName.trim(),
-          weekNumber: preset?.weekNumber,
-          vaccineName: vaccineName.trim(),
-          vaccineType: vaccineType.trim() || undefined,
-          method: method.trim() || undefined,
-          dose: dose.trim() || undefined,
-          cost: Math.max(0, Number(cost) || 0),
-          status,
-          nextDueDate: nextDueDate.trim() || undefined,
-          notes: notes.trim() || undefined,
-        },
-        logExpense
-      );
+      const payload = {
+        date,
+        recordType,
+        flockGroupId: groupObj?.id ?? editingRecord?.flockGroupId ?? preset?.flockGroupId,
+        targetName: groupObj ? groupObj.name : targetName.trim(),
+        vaccineName: vaccineName.trim(),
+        vaccineType: vaccineType.trim() || undefined,
+        method: method.trim() || undefined,
+        dose: dose.trim() || undefined,
+        cost: Math.max(0, Number(cost) || 0),
+        status,
+        nextDueDate: nextDueDate.trim() || undefined,
+        notes: notes.trim() || undefined,
+      };
+      if (isEditing && editingRecord?.id) {
+        await updateVaccinationRecordEntry(editingRecord.id, payload);
+      } else {
+        await recordVaccinationOrTreatment(
+          {
+            ...payload,
+            rearingBatchId: preset?.rearingBatchId,
+            weekNumber: preset?.weekNumber,
+          },
+          logExpense
+        );
+      }
       await onSaved();
       onClose();
+    } catch (err) {
+      console.error(err);
+      setErrorMsg('تعذر حفظ التعديل، يرجى المحاولة مرة أخرى.');
     } finally {
       setSaving(false);
     }
@@ -230,7 +263,13 @@ function VaccinationFormBody({
         />
       </div>
 
-      {cost > 0 && status === 'completed' && (
+      {errorMsg && (
+        <p className="text-xs font-bold text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+          {errorMsg}
+        </p>
+      )}
+
+      {!isEditing && cost > 0 && status === 'completed' && (
         <label className="flex items-center gap-2 text-sm text-slate-700 bg-blue-50 border border-blue-200 rounded-lg px-3 py-2 cursor-pointer">
           <input
             type="checkbox"
@@ -258,7 +297,7 @@ function VaccinationFormBody({
           onClick={handleSave}
           className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl font-bold transition shadow-sm"
         >
-          {saving ? 'جاري الحفظ...' : 'حفظ السجل ✓'}
+          {saving ? 'جاري الحفظ...' : isEditing ? 'حفظ التعديلات ✓' : 'حفظ السجل ✓'}
         </button>
       </div>
     </div>
@@ -270,17 +309,21 @@ export default function VaccinationModal({
   onClose,
   onSaved,
   preset,
+  editingRecord,
   flockGroups = [],
   currencySymbol = 'د.م',
 }: VaccinationModalProps) {
-  const title =
-    preset?.weekNumber !== undefined
+  const title = editingRecord?.id
+    ? `تعديل سجل ${editingRecord.recordType === 'treatment' ? 'العلاج / الدواء' : 'التلقيح'} وتحديث التكلفة`
+    : preset?.weekNumber !== undefined
       ? `تأكيد لقاح الأسبوع ${preset.weekNumber} — ${preset.targetName}`
       : preset?.recordType === 'treatment'
         ? 'تسجيل علاج / دواء أو فيتامينات'
         : 'تسجيل تلقيح / تحصين';
 
-  const formKey = `${preset?.rearingBatchId ?? 'g'}-${preset?.flockGroupId ?? 'all'}-${preset?.weekNumber ?? 'c'}-${preset?.recordType ?? 'v'}`;
+  const formKey = editingRecord?.id
+    ? `edit-${editingRecord.id}-${editingRecord.cost}`
+    : `${preset?.rearingBatchId ?? 'g'}-${preset?.flockGroupId ?? 'all'}-${preset?.weekNumber ?? 'c'}-${preset?.recordType ?? 'v'}`;
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} title={title} size="lg">
@@ -290,6 +333,7 @@ export default function VaccinationModal({
           onClose={onClose}
           onSaved={onSaved}
           preset={preset}
+          editingRecord={editingRecord}
           flockGroups={flockGroups}
           currencySymbol={currencySymbol}
         />

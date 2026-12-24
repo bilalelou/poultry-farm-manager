@@ -62,7 +62,11 @@ export default function VaccinationScheduleCard({
   const [editingDateId, setEditingDateId] = useState<number | null>(null);
   const [editingDateValue, setEditingDateValue] = useState('');
   const [savingDate, setSavingDate] = useState(false);
+  const [editingCostId, setEditingCostId] = useState<number | null>(null);
+  const [editingCostValue, setEditingCostValue] = useState('');
+  const [savingCost, setSavingCost] = useState(false);
   const [vaxPreset, setVaxPreset] = useState<VaccinationPreset | null>(null);
+  const [editingVax, setEditingVax] = useState<VaccinationRecord | null>(null);
   const [deleteVaxId, setDeleteVaxId] = useState<number | null>(null);
 
   const summary = buildVaccinationScheduleView(records, {
@@ -113,6 +117,24 @@ export default function VaccinationScheduleCard({
       await onChanged();
     } finally {
       setSavingDate(false);
+    }
+  }
+
+  function startCostEdit(rec: VaccinationRecord) {
+    if (!rec.id) return;
+    setEditingCostId(rec.id);
+    setEditingCostValue(String(rec.cost ?? 0));
+  }
+
+  async function saveEditedCost(id: number) {
+    const parsed = Math.max(0, Number(editingCostValue) || 0);
+    setSavingCost(true);
+    try {
+      await updateVaccinationRecordEntry(id, { cost: parsed });
+      setEditingCostId(null);
+      await onChanged();
+    } finally {
+      setSavingCost(false);
     }
   }
 
@@ -336,19 +358,76 @@ export default function VaccinationScheduleCard({
                     </td>
 
                     <td className="text-sm font-medium whitespace-nowrap">
-                      {record && record.cost > 0 ? formatCurrency(record.cost, currencySymbol) : '—'}
+                      {record ? (
+                        editingCostId === record.id ? (
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.5"
+                              value={editingCostValue}
+                              onChange={(e) => setEditingCostValue(e.target.value)}
+                              className="w-20 px-2 py-1 border border-blue-300 rounded text-xs bg-white font-bold"
+                              autoFocus
+                            />
+                            <button
+                              type="button"
+                              disabled={savingCost}
+                              onClick={() => saveEditedCost(record.id!)}
+                              className="p-1 bg-emerald-600 text-white rounded hover:bg-emerald-700"
+                              title="حفظ المبلغ"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingCostId(null)}
+                              className="p-1 bg-slate-200 text-slate-600 rounded hover:bg-slate-300"
+                              title="إلغاء"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            <span>
+                              {record.cost > 0 ? formatCurrency(record.cost, currencySymbol) : '—'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => startCostEdit(record)}
+                              title="تعديل التكلفة"
+                              className="p-1 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded transition"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )
+                      ) : (
+                        '—'
+                      )}
                     </td>
 
                     <td className="text-center">
                       {record ? (
-                        <button
-                          type="button"
-                          onClick={() => setDeleteVaxId(record.id!)}
-                          title="إلغاء / حذف السجل"
-                          className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        <div className="flex items-center justify-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setEditingVax(record)}
+                            title="تعديل السجل / المبلغ"
+                            className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition"
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteVaxId(record.id!)}
+                            title="إلغاء / حذف السجل"
+                            className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       ) : (
                         <div className="flex items-center justify-center gap-1.5 flex-wrap">
                           <button
@@ -420,12 +499,18 @@ export default function VaccinationScheduleCard({
                     {rec.dose && <span className="text-slate-600">• {rec.dose}</span>}
                     {rec.notes && <span className="text-slate-500">• {rec.notes}</span>}
                   </div>
-                  <div className="flex items-center gap-3">
-                    {rec.cost > 0 && (
-                      <span className="font-bold text-slate-700">
-                        {formatCurrency(rec.cost, currencySymbol)}
-                      </span>
-                    )}
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-slate-700">
+                      {rec.cost > 0 ? formatCurrency(rec.cost, currencySymbol) : '—'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setEditingVax(rec)}
+                      title="تعديل السجل / المبلغ"
+                      className="p-1 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded transition"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => setDeleteVaxId(rec.id!)}
@@ -443,10 +528,14 @@ export default function VaccinationScheduleCard({
       </Card>
 
       <VaccinationModal
-        isOpen={vaxPreset !== null}
-        onClose={() => setVaxPreset(null)}
+        isOpen={vaxPreset !== null || editingVax !== null}
+        onClose={() => {
+          setVaxPreset(null);
+          setEditingVax(null);
+        }}
         onSaved={onChanged}
         preset={vaxPreset}
+        editingRecord={editingVax}
         currencySymbol={currencySymbol}
       />
 
