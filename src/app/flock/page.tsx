@@ -267,6 +267,21 @@ export default function FlockPage() {
     const total = mCount + fCount;
     if (total <= 0) return;
 
+    // التحقق من توفر العدد داخل المجموعة المصدر قبل أي خصم أو نقل
+    if (movementForm.movementType !== 'addition') {
+      if (mCount > srcGroup.malesCount || fCount > srcGroup.femalesCount) {
+        await runAction(
+          async () => {
+            throw new Error(
+              `العدد المطلوب (${mCount} ذكور، ${fCount} إناث) يتجاوز المتوفر في "${srcGroup.name}" (${srcGroup.malesCount} ذكور، ${srcGroup.femalesCount} إناث).`
+            );
+          },
+          { errorMessage: 'العدد المطلوب يتجاوز المتوفر في المجموعة المصدر' }
+        );
+        return;
+      }
+    }
+
     const targetGroup =
       movementForm.movementType === 'transfer' && movementForm.targetGroupId
         ? groups.find(g => g.id === Number(movementForm.targetGroupId))
@@ -274,73 +289,28 @@ export default function FlockPage() {
 
     const ok = await runAction(
       async () => {
-        if (movementForm.movementType === 'addition') {
-          const nextMales = srcGroup.malesCount + mCount;
-          const nextFemales = srcGroup.femalesCount + fCount;
-          await db.flockGroups.update(srcGroup.id!, {
-            malesCount: nextMales,
-            femalesCount: nextFemales,
-            headCount: nextMales + nextFemales,
-          });
-        } else if (movementForm.movementType === 'transfer') {
-          if (targetGroup && targetGroup.id !== srcGroup.id) {
-            const srcMales = Math.max(0, srcGroup.malesCount - mCount);
-            const srcFemales = Math.max(0, srcGroup.femalesCount - fCount);
-            await db.flockGroups.update(srcGroup.id!, {
-              malesCount: srcMales,
-              femalesCount: srcFemales,
-              headCount: srcMales + srcFemales,
-            });
-            const dstMales = targetGroup.malesCount + mCount;
-            const dstFemales = targetGroup.femalesCount + fCount;
-            await db.flockGroups.update(targetGroup.id!, {
-              malesCount: dstMales,
-              femalesCount: dstFemales,
-              headCount: dstMales + dstFemales,
-            });
-          } else if (movementForm.toLocation.trim() && total >= srcGroup.headCount) {
-            // نقل المجموعة كلها إلى عنبر جديد
-            await db.flockGroups.update(srcGroup.id!, {
-              housing: movementForm.toLocation.trim(),
-            });
-          } else if (movementForm.toLocation.trim()) {
-            // نقل جزئي لعنبر جديد: ننقص من المصدر
-            const srcMales = Math.max(0, srcGroup.malesCount - mCount);
-            const srcFemales = Math.max(0, srcGroup.femalesCount - fCount);
-            await db.flockGroups.update(srcGroup.id!, {
-              malesCount: srcMales,
-              femalesCount: srcFemales,
-              headCount: srcMales + srcFemales,
-            });
-          }
-        } else {
-          // mortality | sale | culling
-          const srcMales = Math.max(0, srcGroup.malesCount - mCount);
-          const srcFemales = Math.max(0, srcGroup.femalesCount - fCount);
-          await db.flockGroups.update(srcGroup.id!, {
-            malesCount: srcMales,
-            femalesCount: srcFemales,
-            headCount: srcMales + srcFemales,
-          });
-        }
-
-        await db.flockMovements.add({
-          date: movementForm.date,
-          flockGroupId: srcGroup.id,
-          flockName: srcGroup.name,
-          movementType: movementForm.movementType,
-          fromLocation: movementForm.fromLocation || srcGroup.housing || srcGroup.name,
-          toLocation: targetGroup
-            ? `${targetGroup.name}${targetGroup.housing ? ` (${targetGroup.housing})` : ''}`
-            : movementForm.toLocation || undefined,
-          malesCount: mCount,
-          femalesCount: fCount,
-          totalCount: total,
-          reason: movementForm.reason || undefined,
-          notes: movementForm.notes || undefined,
+        const res = await fetch('/api/transactions/flock-movement', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            date: movementForm.date,
+            flockGroupId: srcGroup.id,
+            targetGroupId: targetGroup?.id ?? null,
+            movementType: movementForm.movementType,
+            fromLocation: movementForm.fromLocation || undefined,
+            toLocation: movementForm.toLocation || undefined,
+            malesCount: mCount,
+            femalesCount: fCount,
+            reason: movementForm.reason || undefined,
+            notes: movementForm.notes || undefined,
+          }),
         });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData?.error || 'تعذر تسجيل حركة القطيع');
+        }
       },
-      { successMessage: 'تم تسجيل حركة القطيع وتحديث الأعداد', errorMessage: 'تعذر تسجيل حركة القطيع' }
+      { successMessage: 'تم تسجيل حركة القطيع وتحديث الأعداد بشكل ذري', errorMessage: 'تعذر تسجيل حركة القطيع' }
     );
 
     if (ok) {

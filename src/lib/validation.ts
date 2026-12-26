@@ -11,7 +11,12 @@ const nonNegInt = z.number().int().min(0);
 const posInt = z.number().int().positive();
 const str = (max: number = 500) => z.string().max(max);
 const nonEmptyStr = (max: number = 500) => z.string().trim().min(1).max(max);
-const dateStr = z.string().trim().min(4).max(40);
+const dateStr = z
+  .string()
+  .trim()
+  .min(4)
+  .max(40)
+  .regex(/^\d{4}-\d{2}-\d{2}(?:[T\s].*)?$/, 'صيغة التاريخ يجب أن تكون YYYY-MM-DD');
 const tempVal = z.number().finite().min(-40).max(65);
 
 export function parsePositiveIntId(raw: string | null): number | null {
@@ -612,3 +617,45 @@ export const backupPayloadSchema = z
     vaccinationRecords: z.array(z.record(z.string(), z.unknown())).optional(),
   })
   .strict();
+
+/**
+ * التحقق الصفّي من محتوى كل جدول داخل ملف النسخة الاحتياطية قبل تنفيذ أي حذف في قاعدة البيانات
+ */
+export function validateBackupRows(
+  data: Record<string, unknown>
+): { ok: true } | { ok: false; error: string } {
+  for (const [tableKey, rawVal] of Object.entries(data)) {
+    if (tableKey === 'version' || tableKey === 'exportDate') continue;
+    if (!Array.isArray(rawVal)) continue;
+    if (!(tableKey in DB_UPDATE_SCHEMAS)) {
+      return { ok: false, error: `جدول غير معروف في النسخة الاحتياطية: ${tableKey}` };
+    }
+    const rowSchema = DB_UPDATE_SCHEMAS[tableKey as DbResourceName];
+    for (let i = 0; i < rawVal.length; i++) {
+      const rawRow = rawVal[i];
+      if (!rawRow || typeof rawRow !== 'object' || Array.isArray(rawRow)) {
+        return { ok: false, error: `صف غير صالح في الجدول ${tableKey} (رقم ${i + 1})` };
+      }
+      const rowObj = rawRow as Record<string, unknown>;
+      if (rowObj.id !== undefined && rowObj.id !== null) {
+        const parsedId = Number(rowObj.id);
+        if (!Number.isSafeInteger(parsedId) || parsedId <= 0) {
+          return { ok: false, error: `معرّف id غير صالح في ${tableKey} (صف ${i + 1})` };
+        }
+      }
+      const cleaned = stripReadOnlyMeta(rowObj);
+      delete cleaned.weeklyLogs;
+      delete cleaned.months;
+      const parsed = rowSchema.safeParse(cleaned);
+      if (!parsed.success) {
+        const firstIssue = parsed.error.issues[0];
+        const path = firstIssue?.path?.length ? `${firstIssue.path.join('.')}: ` : '';
+        return {
+          ok: false,
+          error: `بيانات غير صالحة في ${tableKey} صف ${i + 1} (${path}${firstIssue?.message || 'خطأ في التحقق'})`,
+        };
+      }
+    }
+  }
+  return { ok: true };
+}

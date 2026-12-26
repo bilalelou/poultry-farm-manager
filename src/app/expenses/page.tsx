@@ -12,7 +12,15 @@ import {
   computeFeedInventory,
   computeRunningFeedBalanceMap,
 } from '@/lib/feed-inventory';
-import { summarizeExpenses } from '@/lib/expense-helpers';
+import {
+  classifyFeedExpense,
+  extractFeedKgForExpense,
+  inferFeedStockType,
+  summarizeExpenses,
+  summarizeFeedExpensesByTarget,
+  FEED_TARGET_LABELS,
+  type FeedTargetGroup,
+} from '@/lib/expense-helpers';
 import { formatCurrency, formatDate, formatNumber, todayISO, getMonthKey, ARABIC_MONTHS, cn } from '@/lib/utils';
 import { Plus, Wallet, TrendingUp, Edit2, Trash2, Wheat, AlertTriangle, CheckCircle2 } from 'lucide-react';
 
@@ -33,6 +41,7 @@ export default function ExpensesPage() {
   const [filterScope, setFilterScope] = useState('');
   const [filterType, setFilterType] = useState('');
   const [filterCategory, setFilterCategory] = useState('');
+  const [filterFeedTarget, setFilterFeedTarget] = useState<'' | FeedTargetGroup>('');
   const [filterMonth, setFilterMonth] = useState('');
 
   // Form
@@ -78,48 +87,53 @@ export default function ExpensesPage() {
   useEffect(() => { loadData(); }, []);
 
   async function loadData() {
-    const [s, exp, sales, allExpenses, fm, fg] = await Promise.all([
-      getSettings(),
-      db.expenses.orderBy('date').reverse().toArray(),
-      db.sales.toArray(),
-      db.expenses.toArray(),
-      db.feedMovements.toArray(),
-      db.flockGroups.toArray(),
-    ]);
-    setSettings(s);
-    setExpenses(exp);
-    setFeedMovements(
-      [...fm].sort((a, b) => b.date.localeCompare(a.date) || (b.id ?? 0) - (a.id ?? 0))
-    );
-    setFlockGroups(fg);
+    try {
+      const [s, exp, sales, allExpenses, fm, fg] = await Promise.all([
+        getSettings(),
+        db.expenses.orderBy('date').reverse().toArray(),
+        db.sales.toArray(),
+        db.expenses.toArray(),
+        db.feedMovements.toArray(),
+        db.flockGroups.toArray(),
+      ]);
+      setSettings(s);
+      setExpenses(exp);
+      setFeedMovements(
+        [...fm].sort((a, b) => b.date.localeCompare(a.date) || (b.id ?? 0) - (a.id ?? 0))
+      );
+      setFlockGroups(fg);
 
-    // Build cash flow
-    const monthMap = new Map<string, { revenue: number; opExp: number; capExp: number }>();
+      // Build cash flow
+      const monthMap = new Map<string, { revenue: number; opExp: number; capExp: number }>();
 
-    sales.forEach(s => {
-      const mk = getMonthKey(s.date);
-      const existing = monthMap.get(mk) || { revenue: 0, opExp: 0, capExp: 0 };
-      existing.revenue += s.total;
-      monthMap.set(mk, existing);
-    });
-    allExpenses.forEach(e => {
-      const mk = getMonthKey(e.date);
-      const existing = monthMap.get(mk) || { revenue: 0, opExp: 0, capExp: 0 };
-      if (e.type === 'capital' || e.scope === 'foundation') existing.capExp += e.total;
-      else existing.opExp += e.total;
-      monthMap.set(mk, existing);
-    });
+      sales.forEach(s => {
+        const mk = getMonthKey(s.date);
+        const existing = monthMap.get(mk) || { revenue: 0, opExp: 0, capExp: 0 };
+        existing.revenue += s.total;
+        monthMap.set(mk, existing);
+      });
+      allExpenses.forEach(e => {
+        const mk = getMonthKey(e.date);
+        const existing = monthMap.get(mk) || { revenue: 0, opExp: 0, capExp: 0 };
+        if (e.type === 'capital' || e.scope === 'foundation') existing.capExp += e.total;
+        else existing.opExp += e.total;
+        monthMap.set(mk, existing);
+      });
 
-    const sortedMonths = Array.from(monthMap.entries()).sort((a, b) => a[0].localeCompare(b[0]));
-    let cumBalance = 0;
-    const cfData = sortedMonths.map(([m, d]) => {
-      const net = d.revenue - d.opExp - d.capExp;
-      cumBalance += net;
-      const [y, mo] = m.split('-');
-      return { month: `${ARABIC_MONTHS[parseInt(mo) - 1]} ${y}`, revenue: d.revenue, opExpenses: d.opExp, capExpenses: d.capExp, netFlow: net, cumBalance };
-    });
-    setCashFlowData(cfData);
-    setLoading(false);
+      const sortedMonths = Array.from(monthMap.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+      let cumBalance = 0;
+      const cfData = sortedMonths.map(([m, d]) => {
+        const net = d.revenue - d.opExp - d.capExp;
+        cumBalance += net;
+        const [y, mo] = m.split('-');
+        return { month: `${ARABIC_MONTHS[parseInt(mo) - 1]} ${y}`, revenue: d.revenue, opExpenses: d.opExp, capExpenses: d.capExp, netFlow: net, cumBalance };
+      });
+      setCashFlowData(cfData);
+    } catch (err) {
+      console.error('Error loading expenses data:', err);
+    } finally {
+      setLoading(false);
+    }
   }
 
   function openCreateModal() {
@@ -141,6 +155,10 @@ export default function ExpensesPage() {
 
   function openEditModal(exp: Expense) {
     setEditingExpenseId(exp.id || null);
+    const hasLinkedMove = feedMovements.some(m => m.expenseId === exp.id && m.movementType === 'purchase');
+    const inferredType = exp.category === 'feed' ? inferFeedStockType(exp, feedMovements) : 'layer';
+    const linkedKg =
+      exp.category === 'feed' && hasLinkedMove ? extractFeedKgForExpense(exp, feedMovements) : 0;
     setForm({
       date: exp.date,
       scope: exp.scope,
@@ -150,10 +168,18 @@ export default function ExpensesPage() {
       quantity: exp.quantity,
       unitPrice: exp.unitPrice,
       notes: exp.notes || '',
-      feedType: 'layer',
-      feedKg: 0,
+      feedType: inferredType,
+      feedKg: linkedKg,
     });
     setShowForm(true);
+  }
+
+  function applyFeedTargetTagToNotes(notes: string, feedType: FeedStockType): string {
+    const cleaned = (notes || '').replace(/\s*\|\s*\[تصنيف العلف:[^\]]*\]|\[تصنيف العلف:[^\]]*\]\s*/g, '').trim();
+    const tagLabel =
+      feedType === 'layer' || feedType === 'preLayer' ? 'دجاج / بياض' : 'كتاكيت / ديمارج';
+    const tag = `[تصنيف العلف: ${tagLabel}]`;
+    return cleaned ? `${cleaned} | ${tag}` : tag;
   }
 
   async function saveExpense() {
@@ -162,10 +188,44 @@ export default function ExpensesPage() {
     const ok = await runAction(
       async () => {
         if (editingExpenseId) {
+          const linkedMoves = feedMovements.filter(m => m.expenseId === editingExpenseId);
+          const nextNotes =
+            form.category === 'feed' && linkedMoves.length === 0
+              ? applyFeedTargetTagToNotes(expenseData.notes, feedType)
+              : expenseData.notes;
+
           await db.expenses.update(editingExpenseId, {
             ...expenseData,
+            notes: nextNotes,
             total,
           });
+          // مزامنة حركة العلف المرتبطة إن وُجدت حتى يبقى المخزون مطابقاً للمصاريف
+          if (linkedMoves.length > 0) {
+            for (const mv of linkedMoves) {
+              if (!mv.id) continue;
+              await db.feedMovements.update(mv.id, {
+                date: form.date,
+                cost: form.category === 'feed' ? total : 0,
+                notes: form.description || mv.notes,
+                ...(form.category === 'feed'
+                  ? {
+                      feedType,
+                      ...(feedKg > 0 ? { quantityKg: Number(feedKg) } : {}),
+                    }
+                  : {}),
+              });
+            }
+          } else if (form.category === 'feed' && feedKg > 0) {
+            await db.feedMovements.add({
+              date: form.date,
+              movementType: 'purchase',
+              feedType,
+              quantityKg: Number(feedKg),
+              cost: total,
+              expenseId: editingExpenseId,
+              notes: form.description || 'شراء علف من المصاريف',
+            });
+          }
         } else {
           const createdId = await db.expenses.add({
             ...expenseData,
@@ -346,9 +406,18 @@ export default function ExpensesPage() {
   async function confirmDeleteExpense() {
     if (!deleteExpenseId) return;
     const idToDelete = deleteExpenseId;
+    const linkedFeedMoves = feedMovements.filter(m => m.expenseId === idToDelete && m.id);
     const ok = await runAction(
-      () => db.expenses.delete(idToDelete),
-      { successMessage: 'تم حذف المصروف', errorMessage: 'تعذر حذف المصروف' }
+      async () => {
+        for (const mv of linkedFeedMoves) {
+          await db.feedMovements.delete(mv.id!);
+        }
+        await db.expenses.delete(idToDelete);
+      },
+      {
+        successMessage: linkedFeedMoves.length > 0 ? 'تم حذف المصروف وحركة العلف المرتبطة به' : 'تم حذف المصروف',
+        errorMessage: 'تعذر حذف المصروف',
+      }
     );
     if (ok) {
       setDeleteExpenseId(null);
@@ -366,6 +435,11 @@ export default function ExpensesPage() {
     [feedMovements]
   );
 
+  const feedBreakdown = useMemo(
+    () => summarizeFeedExpensesByTarget(expenses, feedMovements),
+    [expenses, feedMovements]
+  );
+
   if (loading) return <AppShell><LoadingSpinner /></AppShell>;
 
   const sym = settings?.currencySymbol || 'د.م';
@@ -375,6 +449,9 @@ export default function ExpensesPage() {
   if (filterScope) filtered = filtered.filter(e => e.scope === filterScope);
   if (filterType) filtered = filtered.filter(e => e.type === filterType);
   if (filterCategory) filtered = filtered.filter(e => e.category === filterCategory);
+  if (filterFeedTarget) {
+    filtered = filtered.filter(e => classifyFeedExpense(e, feedMovements) === filterFeedTarget);
+  }
   if (filterMonth) filtered = filtered.filter(e => getMonthKey(e.date) === filterMonth);
 
   const expenseSummary = summarizeExpenses(expenses);
@@ -382,10 +459,15 @@ export default function ExpensesPage() {
   const totalOp = expenseSummary.totalOperational;
   const totalCap = expenseSummary.totalCapital;
   const totalAll = expenseSummary.totalAll;
-  const hasActiveFilter = Boolean(filterScope || filterType || filterCategory || filterMonth);
+  const hasActiveFilter = Boolean(filterScope || filterType || filterCategory || filterFeedTarget || filterMonth);
   const topCategory = Object.entries(
     expenses.reduce((acc, e) => { acc[e.category] = (acc[e.category] || 0) + e.total; return acc; }, {} as Record<string, number>)
   ).sort((a, b) => b[1] - a[1])[0];
+
+  const feedDenom = Math.max(feedBreakdown.totalFeedCost, 1);
+  const layersFeedPct = Math.round((feedBreakdown.layers.totalCost / feedDenom) * 100);
+  const chicksFeedPct = Math.round((feedBreakdown.chicks.totalCost / feedDenom) * 100);
+  const unassignedFeedPct = Math.max(0, 100 - layersFeedPct - chicksFeedPct);
 
   return (
     <AppShell>
@@ -433,6 +515,132 @@ export default function ExpensesPage() {
             <Card className="p-4 text-center"><p className="text-xs text-slate-500">أعلى فئة مصاريف</p><p className="text-lg font-bold text-purple-600">{topCategory ? (EXPENSE_CATEGORY_LABELS[topCategory[0] as ExpenseCategory] || topCategory[0]) : '—'}</p></Card>
           </div>
 
+          {/* Feed Expenses Separation Panel (Layers vs Chicks) */}
+          {feedBreakdown.totalFeedCount > 0 && (
+            <Card className="p-5 mb-6 border-slate-200 bg-gradient-to-br from-slate-50/70 to-white">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <div className="flex items-center gap-2">
+                  <Wheat className="w-5 h-5 text-amber-600" />
+                  <h3 className="font-bold text-slate-800">عزل مصاريف الأعلاف (دجاج / بياض مقابل كتاكيت)</h3>
+                </div>
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="font-bold text-slate-600 bg-slate-100 px-2.5 py-1 rounded-full">
+                    إجمالي الأعلاف: {formatCurrency(feedBreakdown.totalFeedCost, sym)} ({formatNumber(feedBreakdown.totalFeedKg)} كغ)
+                  </span>
+                  {filterFeedTarget && (
+                    <button
+                      type="button"
+                      onClick={() => setFilterFeedTarget('')}
+                      className="text-blue-600 hover:text-blue-800 font-bold underline"
+                    >
+                      إلغاء عزل الجدول
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Stacked Percentage Bar */}
+              <div className="w-full h-3 rounded-full overflow-hidden bg-slate-100 flex mb-4">
+                {feedBreakdown.layers.totalCost > 0 && (
+                  <div
+                    className="bg-emerald-500 h-full transition-all"
+                    style={{ width: `${layersFeedPct}%` }}
+                    title={`علف الدجاج / البياض: ${layersFeedPct}%`}
+                  />
+                )}
+                {feedBreakdown.chicks.totalCost > 0 && (
+                  <div
+                    className="bg-amber-500 h-full transition-all"
+                    style={{ width: `${chicksFeedPct}%` }}
+                    title={`علف الكتاكيت / الديمارج: ${chicksFeedPct}%`}
+                  />
+                )}
+                {feedBreakdown.unassigned.totalCost > 0 && (
+                  <div
+                    className="bg-slate-400 h-full transition-all"
+                    style={{ width: `${unassignedFeedPct}%` }}
+                    title={`علف عام / غير مصنّف: ${unassignedFeedPct}%`}
+                  />
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilterCategory('');
+                    setFilterFeedTarget(prev => (prev === 'layers' ? '' : 'layers'));
+                  }}
+                  className={cn(
+                    'text-right p-4 rounded-xl border transition cursor-pointer',
+                    filterFeedTarget === 'layers'
+                      ? 'bg-emerald-50 border-emerald-500 ring-2 ring-emerald-200'
+                      : 'bg-emerald-50/40 border-emerald-200 hover:bg-emerald-50'
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <span className="text-xs font-bold text-emerald-800">🥚 علف الدجاج / البياض</span>
+                    <Badge color="green">{layersFeedPct}%</Badge>
+                  </div>
+                  <p className="text-xl font-black text-emerald-900">{formatCurrency(feedBreakdown.layers.totalCost, sym)}</p>
+                  <p className="text-[11px] text-emerald-700 mt-1">
+                    {formatNumber(feedBreakdown.layers.totalKg)} كغ • {feedBreakdown.layers.count} بنود (يُحسب مع مصاريف البيض)
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilterCategory('');
+                    setFilterFeedTarget(prev => (prev === 'chicks' ? '' : 'chicks'));
+                  }}
+                  className={cn(
+                    'text-right p-4 rounded-xl border transition cursor-pointer',
+                    filterFeedTarget === 'chicks'
+                      ? 'bg-amber-50 border-amber-500 ring-2 ring-amber-200'
+                      : 'bg-amber-50/40 border-amber-200 hover:bg-amber-50'
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <span className="text-xs font-bold text-amber-800">🐥 علف الكتاكيت / الديمارج</span>
+                    <Badge color="amber">{chicksFeedPct}%</Badge>
+                  </div>
+                  <p className="text-xl font-black text-amber-900">{formatCurrency(feedBreakdown.chicks.totalCost, sym)}</p>
+                  <p className="text-[11px] text-amber-700 mt-1">
+                    {formatNumber(feedBreakdown.chicks.totalKg)} كغ • {feedBreakdown.chicks.count} بنود (معزول عن ربح البيض)
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilterCategory('');
+                    setFilterFeedTarget(prev => (prev === 'unassigned' ? '' : 'unassigned'));
+                  }}
+                  className={cn(
+                    'text-right p-4 rounded-xl border transition cursor-pointer',
+                    filterFeedTarget === 'unassigned'
+                      ? 'bg-slate-100 border-slate-500 ring-2 ring-slate-300'
+                      : feedBreakdown.unassigned.totalCost > 0
+                        ? 'bg-slate-50 border-slate-300 hover:bg-slate-100'
+                        : 'bg-slate-50/40 border-slate-200 opacity-75'
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <span className="text-xs font-bold text-slate-700">📦 علف عام / غير مصنّف</span>
+                    <Badge color="slate">{unassignedFeedPct}%</Badge>
+                  </div>
+                  <p className="text-xl font-black text-slate-800">{formatCurrency(feedBreakdown.unassigned.totalCost, sym)}</p>
+                  <p className="text-[11px] text-slate-600 mt-1">
+                    {feedBreakdown.unassigned.count > 0
+                      ? `${feedBreakdown.unassigned.count} بنود — اضغط للتصفية وتحديد لمن العلف`
+                      : 'كل مصاريف الأعلاف مصنّفة بالكامل ✓'}
+                  </p>
+                </button>
+              </div>
+            </Card>
+          )}
+
           {/* Filters */}
           <div className="flex flex-wrap gap-3 mb-4">
             <select value={filterScope} onChange={e => setFilterScope(e.target.value)} className="px-3 py-2 border border-slate-300 rounded-lg text-sm">
@@ -443,9 +651,29 @@ export default function ExpensesPage() {
               <option value="">كل الأنواع</option>
               {Object.entries(EXPENSE_TYPE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
             </select>
-            <select value={filterCategory} onChange={e => setFilterCategory(e.target.value)} className="px-3 py-2 border border-slate-300 rounded-lg text-sm">
+            <select
+              value={filterCategory}
+              onChange={e => {
+                setFilterCategory(e.target.value);
+                if (e.target.value && e.target.value !== 'feed') setFilterFeedTarget('');
+              }}
+              className="px-3 py-2 border border-slate-300 rounded-lg text-sm"
+            >
               <option value="">كل الفئات</option>
               {Object.entries(EXPENSE_CATEGORY_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+            </select>
+            <select
+              value={filterFeedTarget}
+              onChange={e => {
+                setFilterFeedTarget(e.target.value as '' | FeedTargetGroup);
+                if (e.target.value) setFilterCategory('');
+              }}
+              className="px-3 py-2 border border-emerald-300 bg-emerald-50/40 rounded-lg text-sm font-medium text-emerald-900"
+            >
+              <option value="">كل الأعلاف (تصنيف الدجاج/الكتاكيت)</option>
+              <option value="layers">🥚 {FEED_TARGET_LABELS.layers}</option>
+              <option value="chicks">🐥 {FEED_TARGET_LABELS.chicks}</option>
+              <option value="unassigned">📦 {FEED_TARGET_LABELS.unassigned}</option>
             </select>
             <select value={filterMonth} onChange={e => setFilterMonth(e.target.value)} className="px-3 py-2 border border-slate-300 rounded-lg text-sm">
               <option value="">كل الأشهر</option>
@@ -485,7 +713,22 @@ export default function ExpensesPage() {
                       <td className="font-medium">{formatDate(e.date)}</td>
                       <td><Badge color={e.scope === 'foundation' ? 'red' : e.scope === 'batch' ? 'purple' : 'slate'}>{EXPENSE_SCOPE_LABELS[e.scope] || e.scope}</Badge></td>
                       <td><Badge color={e.type === 'capital' ? 'red' : 'amber'}>{EXPENSE_TYPE_LABELS[e.type] || e.type}</Badge></td>
-                      <td>{EXPENSE_CATEGORY_LABELS[e.category] || e.category}</td>
+                      <td>
+                        <div>{EXPENSE_CATEGORY_LABELS[e.category] || e.category}</div>
+                        {e.category === 'feed' && (() => {
+                          const target = classifyFeedExpense(e, feedMovements);
+                          const kg = extractFeedKgForExpense(e, feedMovements);
+                          if (!target) return null;
+                          return (
+                            <div className="flex items-center gap-1 mt-0.5 flex-wrap">
+                              <Badge color={target === 'layers' ? 'green' : target === 'chicks' ? 'amber' : 'slate'}>
+                                {FEED_TARGET_LABELS[target]}
+                              </Badge>
+                              {kg > 0 && <span className="text-[10px] font-bold text-slate-500">{kg} كغ</span>}
+                            </div>
+                          );
+                        })()}
+                      </td>
                       <td>{e.description}</td>
                       <td>{e.quantity}</td>
                       <td>{formatCurrency(e.unitPrice, sym)}</td>
@@ -552,16 +795,20 @@ export default function ExpensesPage() {
                 <label className="block text-sm font-medium text-slate-700 mb-1">سعر الوحدة ({sym})</label>
                 <input type="number" step="0.1" value={form.unitPrice} onChange={e => setForm(p => ({ ...p, unitPrice: +e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
               </div>
-              {!editingExpenseId && form.category === 'feed' && (
+              {form.category === 'feed' && (
                 <>
                   <div>
-                    <label className="block text-sm font-medium text-slate-700 mb-1">نوع العلف للمخزون</label>
+                    <label className="block text-sm font-medium text-slate-700 mb-1">
+                      لمن هذا العلف؟ (نوع العلف)
+                    </label>
                     <select value={form.feedType} onChange={e => setForm(p => ({ ...p, feedType: e.target.value as FeedStockType }))} className="w-full px-3 py-2 border border-emerald-300 rounded-lg bg-emerald-50/40">
                       {Object.entries(FEED_TYPE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
                     </select>
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-slate-700 mb-1">الكمية المضافة للمخزون (كغ)</label>
+                    <label className="block text-sm font-medium text-slate-700 mb-1">
+                      {editingExpenseId ? 'الكمية بالمخزون (كغ - اختياري)' : 'الكمية المضافة للمخزون (كغ)'}
+                    </label>
                     <input type="number" min="0" step="0.5" value={form.feedKg} onChange={e => setForm(p => ({ ...p, feedKg: +e.target.value }))} className="w-full px-3 py-2 border border-emerald-300 rounded-lg bg-emerald-50/40 font-bold text-emerald-800" />
                   </div>
                 </>

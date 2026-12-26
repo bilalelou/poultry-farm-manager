@@ -671,9 +671,9 @@ export const SALE_TYPE_LABELS: Record<SaleType, string> = {
   eggs: 'بيض',
   fertilizedEggs: 'بيض مخصب',
   chicks: 'كتاكيت',
-  culledHens: 'دجاج مستبعد',
+  culledHens: 'دجاج (بياض / مستبعد)',
   manure: 'سماد',
-  males: 'ذكور',
+  males: 'ديوك / فروج (ذكور)',
 };
 
 export const EXPENSE_CATEGORY_LABELS: Record<ExpenseCategory, string> = {

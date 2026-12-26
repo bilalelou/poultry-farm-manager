@@ -110,46 +110,38 @@ export default function RearingDetailPage({ params }: { params: Promise<{ id: st
 
   async function saveWeeklyLog() {
     if (!batch?.id) return;
-    const remaining = Math.max(0, lastRemaining - logForm.weeklyMortality - logForm.malesSold);
-    const totalMortalityAfter = logs.reduce((s, l) => s + l.weeklyMortality, 0) + logForm.weeklyMortality;
-    const totalMalesSold = logs.reduce((s, l) => s + l.malesSold, 0) + logForm.malesSold;
-    const nextMalesCount = Math.max(0, (batch.malesCount || 0) - logForm.malesSold);
-    const cumMortRate =
-      batch.initialChickCount > 0
-        ? Math.max(0, ((batch.initialChickCount - remaining - totalMalesSold) / batch.initialChickCount) * 100)
-        : 0;
-    const totalWeeklyCost = logForm.feedCost + logForm.heatingCost + logForm.lightingCost + logForm.beddingCost + logForm.vaccinationCost + logForm.medicineCost + logForm.otherCosts;
-
     const ok = await runAction(
       async () => {
-        await db.rearingWeeklyLogs.add({
-          rearingBatchId: batch.id!,
-          weekNumber: nextWeek,
-          feedPhase,
-          remainingCount: remaining,
-          weeklyMortality: logForm.weeklyMortality,
-          cumulativeMortalityRate: Math.round(cumMortRate * 10) / 10,
-          feedConsumed: logForm.feedConsumed,
-          feedCost: logForm.feedCost,
-          heatingCost: logForm.heatingCost,
-          lightingCost: logForm.lightingCost,
-          beddingCost: logForm.beddingCost,
-          vaccinationCost: logForm.vaccinationCost,
-          medicineCost: logForm.medicineCost,
-          otherCosts: logForm.otherCosts,
-          totalWeeklyCost,
-          malesSold: logForm.malesSold,
-          malesSaleValue: logForm.malesSaleValue,
+        const res = await fetch('/api/transactions/rearing-log', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            rearingBatchId: batch.id,
+            weekNumber: nextWeek,
+            feedPhase,
+            weeklyMortality: logForm.weeklyMortality,
+            feedConsumed: logForm.feedConsumed,
+            feedCost: logForm.feedCost,
+            heatingCost: logForm.heatingCost,
+            lightingCost: logForm.lightingCost,
+            beddingCost: logForm.beddingCost,
+            vaccinationCost: logForm.vaccinationCost,
+            medicineCost: logForm.medicineCost,
+            otherCosts: logForm.otherCosts,
+            malesSold: logForm.malesSold,
+            malesSaleValue: logForm.malesSaleValue,
+            syncFinancials: true,
+          }),
         });
-
-        await db.rearingBatches.update(batch.id!, {
-          currentHealthyCount: remaining,
-          mortalityCount: totalMortalityAfter,
-          malesCount: nextMalesCount,
-          ...(nextWeek >= 20 ? { status: 'completed' } : {}),
-        });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData?.error || 'تعذر حفظ السجل الأسبوعي');
+        }
       },
-      { successMessage: `تم حفظ سجل الأسبوع ${nextWeek}`, errorMessage: 'تعذر حفظ السجل الأسبوعي' }
+      {
+        successMessage: `تم حفظ سجل الأسبوع ${nextWeek} ومزامنة المصاريف والمخزون والمبيعات`,
+        errorMessage: 'تعذر حفظ السجل الأسبوعي',
+      }
     );
 
     if (ok) {

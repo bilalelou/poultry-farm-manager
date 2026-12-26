@@ -195,6 +195,17 @@ describe('/api/backup — التصدير والاستيراد الكامل لل�
     });
     const oversizeRes = await POST(oversizeReq);
     expect(oversizeRes.status).toBe(413);
+
+    const badRowReq = new Request('http://localhost:3000/api/backup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        expenses: [{ date: 'bad-date', total: -50 }],
+      }),
+    });
+    const badRowRes = await POST(badRowReq);
+    expect(badRowRes.status).toBe(400);
+    expect(mockPrisma.expense.deleteMany).not.toHaveBeenCalled();
   });
 
   it('POST ينفذ الاسترجاع داخل معاملة ذرية وينظف الحقول المتداخلة ويعيد ضبط تسلسل الـ 24 جدولاً', async () => {

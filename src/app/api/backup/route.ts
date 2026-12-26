@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { requireApiAuth } from '@/lib/auth-server';
-import { backupPayloadSchema } from '@/lib/validation';
+import { backupPayloadSchema, validateBackupRows } from '@/lib/validation';
 
 const MAX_BACKUP_BYTES = 10 * 1024 * 1024; // 10 MB
 
@@ -187,6 +187,10 @@ export async function POST(request: Request) {
       );
     }
     const data = parsedBackup.data as Record<string, unknown>;
+    const rowCheck = validateBackupRows(data);
+    if (!rowCheck.ok) {
+      return NextResponse.json({ error: rowCheck.error }, { status: 400 });
+    }
 
     await prisma.$transaction(async (tx) => {
       const insertTable = async (

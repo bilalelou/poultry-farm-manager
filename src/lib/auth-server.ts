@@ -81,13 +81,37 @@ export function verifyPassword(password: string, storedHash: string): boolean {
 }
 
 export function getClientIp(request: Request): string {
+  // تفضيل X-Real-IP الصادر من البروكسي، ثم آخر عنوان في X-Forwarded-For لمنع تزوير أول قيمة من العميل
+  const realIp = request.headers.get('x-real-ip')?.trim();
+  if (realIp) return realIp;
   const forwardedFor = request.headers.get('x-forwarded-for');
   if (forwardedFor) {
-    const first = forwardedFor.split(',')[0]?.trim();
-    if (first) return first;
+    const parts = forwardedFor
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length > 0) return parts[parts.length - 1];
   }
-  const realIp = request.headers.get('x-real-ip')?.trim();
-  return realIp || 'unknown';
+  return 'unknown';
+}
+
+const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+export function verifySameOrigin(request: Request): boolean {
+  if (!STATE_CHANGING_METHODS.has(request.method.toUpperCase())) return true;
+  const origin = request.headers.get('origin');
+  if (!origin) return true; // يسمح بطلبات الخادم والاختبارات التي لا ترسل Origin
+  try {
+    const originHost = new URL(origin).host.toLowerCase();
+    const expectedHost = (
+      request.headers.get('x-forwarded-host')?.split(',')[0]?.trim() ||
+      request.headers.get('host') ||
+      new URL(request.url).host
+    ).toLowerCase();
+    return originHost === expectedHost;
+  } catch {
+    return false;
+  }
 }
 
 function pruneExpiredAttempts(now: number) {
@@ -230,6 +254,12 @@ export async function requireApiAuth(
   request: Request,
   options?: { role?: 'admin' }
 ): Promise<AuthenticatedUser | NextResponse> {
+  if (!verifySameOrigin(request)) {
+    return NextResponse.json(
+      { error: 'تم رفض الطلب لحماية CSRF (مصدر غير متطابق)', code: 'CSRF_REJECTED' },
+      { status: 403 }
+    );
+  }
   const user = await getAuthenticatedUser(request);
   if (!user) {
     return NextResponse.json(

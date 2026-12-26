@@ -42,10 +42,14 @@ export function sanitizeCooperativeHtml(rawHtml: string): string {
     });
   }
 
-  // Fallback defensive strip for non-DOM / SSR environments
-  return rawHtml
-    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+  // Strict SSR fallback: strip scripts/styles and all HTML tags, then escape remaining text
+  const stripped = rawHtml
+    .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return escapeHtml(stripped);
 }
 
 export function extractPlainTextFromHtml(rawHtml: string): string {

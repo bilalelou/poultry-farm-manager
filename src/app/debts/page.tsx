@@ -187,23 +187,24 @@ export default function DebtsPage() {
 
     const ok = await runAction(
       async () => {
-        await db.payablePayments.add({
-          debtId: payForm.debtId,
-          date: payForm.date,
-          amount: appliedAmt,
-          paymentMethod: payForm.paymentMethod,
-          notes: payForm.notes.trim() || null,
+        const res = await fetch('/api/transactions/payable-payment', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'pay',
+            debtId: payForm.debtId,
+            date: payForm.date,
+            amount: appliedAmt,
+            paymentMethod: payForm.paymentMethod,
+            notes: payForm.notes.trim() || null,
+          }),
         });
-
-        const newPaid = Math.min(target.totalAmount, Math.round((target.paidAmount + appliedAmt) * 100) / 100);
-        const newStatus: PaymentStatus = newPaid >= target.totalAmount - 0.01 ? 'paid' : newPaid > 0 ? 'partial' : 'unpaid';
-
-        await db.payableDebts.update(target.id!, {
-          paidAmount: newPaid,
-          status: newStatus,
-        });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData?.error || 'تعذر تسجيل الدفعة');
+        }
       },
-      { successMessage: 'تم تسجيل الدفعة وتحديث رصيد الدين', errorMessage: 'تعذر تسجيل الدفعة' }
+      { successMessage: 'تم تسجيل الدفعة وتحديث رصيد الدين بشكل ذري', errorMessage: 'تعذر تسجيل الدفعة' }
     );
 
     if (ok) {
@@ -214,23 +215,22 @@ export default function DebtsPage() {
 
   async function confirmDeletePayment() {
     if (!deletePaymentId) return;
-    const p = payments.find(x => x.id === deletePaymentId);
     const ok = await runAction(
       async () => {
-        if (p) {
-          const target = debts.find(d => d.id === p.debtId);
-          if (target) {
-            const newPaid = Math.max(0, Math.round((target.paidAmount - p.amount) * 100) / 100);
-            const newStatus: PaymentStatus = newPaid >= target.totalAmount - 0.01 ? 'paid' : newPaid > 0 ? 'partial' : 'unpaid';
-            await db.payableDebts.update(target.id!, {
-              paidAmount: newPaid,
-              status: newStatus,
-            });
-          }
-          await db.payablePayments.delete(deletePaymentId);
+        const res = await fetch('/api/transactions/payable-payment', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'delete',
+            paymentId: deletePaymentId,
+          }),
+        });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData?.error || 'تعذر حذف الدفعة');
         }
       },
-      { successMessage: 'تم حذف الدفعة وإرجاع الرصيد', errorMessage: 'تعذر حذف الدفعة' }
+      { successMessage: 'تم حذف الدفعة وإرجاع الرصيد بشكل ذري', errorMessage: 'تعذر حذف الدفعة' }
     );
     if (ok) {
       setDeletePaymentId(null);

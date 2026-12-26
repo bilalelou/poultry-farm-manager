@@ -1,12 +1,18 @@
 'use client';
 
 import { useState, useEffect, useMemo, useSyncExternalStore } from 'react';
+import Link from 'next/link';
 import AppShell from '@/components/AppShell';
 import { Card, Badge, Modal, LoadingSpinner, ConfirmDialog, ToastBanner } from '@/components/ui';
 import { db, getSettings, updateSettings } from '@/lib/db';
 import { useActionToast } from '@/lib/use-action-toast';
-import type { DailyProduction, Sale, Settings, SaleType, Customer, DebtPayment, PaymentStatus, FlockGroup } from '@/lib/types';
+import type { DailyProduction, Sale, Settings, SaleType, Customer, DebtPayment, PaymentStatus, FlockGroup, Expense, FeedMovement } from '@/lib/types';
 import { SALE_TYPE_LABELS, PAYMENT_STATUS_LABELS, COOP_PAYMENT_LABELS } from '@/lib/types';
+import {
+  computeEggProductionProfitSummary,
+  extractFeedKgForExpense,
+  summarizeFeedExpensesByTarget,
+} from '@/lib/expense-helpers';
 import {
   getActiveLayingHensFromFlock,
   adjustFlockLayerCount,
@@ -22,8 +28,8 @@ import {
   OPTIMAL_TEMP_MAX_C,
   type TemperatureChartPoint,
 } from '@/lib/flock-sync';
-import { formatCurrency, formatPercent, formatNumber, formatDate, todayISO, getMonthKey, cn } from '@/lib/utils';
-import { Egg, ShoppingCart, Plus, Edit2, Trash2, CheckCircle2, PackageCheck, Users, HandCoins, Phone, MapPin, AlertCircle, Thermometer } from 'lucide-react';
+import { formatCurrency, formatPercent, formatNumber, formatDate, todayISO, getMonthKey, getDynamicAgeDays, getDynamicAgeWeeks, cn } from '@/lib/utils';
+import { Egg, ShoppingCart, Plus, Edit2, Trash2, CheckCircle2, PackageCheck, Users, HandCoins, Phone, MapPin, AlertCircle, Thermometer, Wallet, TrendingUp, TrendingDown, ChevronDown, ChevronUp } from 'lucide-react';
 import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ReferenceLine } from 'recharts';
 
 interface TempChartTooltipProps {
@@ -62,6 +68,34 @@ function getSaleRemainingDebt(sale: Sale): number {
   return Math.max(0, Math.round((sale.total - getSalePaidAmount(sale)) * 100) / 100);
 }
 
+type BirdSaleType = 'males' | 'chicks' | 'culledHens';
+
+function isBirdSaleType(t: SaleType): t is BirdSaleType {
+  return t === 'males' || t === 'chicks' || t === 'culledHens';
+}
+
+function getAvailableCountForGroup(group: FlockGroup, t: BirdSaleType): number {
+  if (t === 'males') return group.malesCount ?? 0;
+  if (t === 'culledHens') return group.femalesCount ?? 0;
+  return group.headCount ?? 0;
+}
+
+function getBirdUnitLabel(t: BirdSaleType): string {
+  if (t === 'males') return 'ديك / فروج';
+  if (t === 'chicks') return 'كتكوت';
+  return 'دجاجة';
+}
+
+function formatDefaultBirdAge(group: FlockGroup): string {
+  const ref = group.ageReferenceDate || group.createdAt;
+  const days = getDynamicAgeDays(group.ageWeeks, ref);
+  const weeks = getDynamicAgeWeeks(group.ageWeeks, ref);
+  if (group.category === 'chicks' || weeks < 8) {
+    return `${days} يوم (${weeks} أسبوع)`;
+  }
+  return `${weeks} أسبوع`;
+}
+
 export default function ProductionPage() {
   const mounted = useSyncExternalStore(
     () => () => { },
@@ -75,6 +109,9 @@ export default function ProductionPage() {
   // Production state
   const [productions, setProductions] = useState<DailyProduction[]>([]);
   const [flockGroups, setFlockGroups] = useState<FlockGroup[]>([]);
+  const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [feedMovements, setFeedMovements] = useState<FeedMovement[]>([]);
+  const [showEggExpenseDetails, setShowEggExpenseDetails] = useState(false);
   const [prodMonth, setProdMonth] = useState('');
   const [prodForm, setProdForm] = useState({
     date: todayISO(), activeHenCount: 0, dailyMortality: 0,
@@ -99,6 +136,7 @@ export default function ProductionPage() {
     date: todayISO(), type: 'eggs' as SaleType, quantity: 0,
     unitType: 'tray' as 'unit' | 'tray', unitPrice: 45, buyerName: '',
     customerId: '' as string | number, paymentStatus: 'paid' as PaymentStatus, paidAmount: 0, notes: '',
+    flockGroupId: '' as string | number, birdAge: '',
   });
 
   // "تم البيع" (Sell Inventory) Modal state
@@ -137,33 +175,42 @@ export default function ProductionPage() {
   const [showPriceModal, setShowPriceModal] = useState(false);
   const [editingEggPrice, setEditingEggPrice] = useState(1.5);
   const [editingTrayPrice, setEditingTrayPrice] = useState(45);
-  const { toast, dismissToast, runAction } = useActionToast();
+  const { toast, busy, showError, dismissToast, runAction } = useActionToast();
 
   useEffect(() => { loadData(); }, []);
 
   async function loadData() {
-    const [s, prods, sl, custs, pays, fg] = await Promise.all([
-      getSettings(),
-      db.dailyProduction.orderBy('date').reverse().toArray(),
-      db.sales.orderBy('date').reverse().toArray(),
-      db.customers.toArray(),
-      db.debtPayments.toArray(),
-      db.flockGroups.toArray(),
-    ]);
-    setSettings(s);
-    setProductions(prods);
-    setFlockGroups(fg);
+    try {
+      const [s, prods, sl, custs, pays, fg, exps, fms] = await Promise.all([
+        getSettings(),
+        db.dailyProduction.orderBy('date').reverse().toArray(),
+        db.sales.orderBy('date').reverse().toArray(),
+        db.customers.toArray(),
+        db.debtPayments.toArray(),
+        db.flockGroups.toArray(),
+        db.expenses.toArray(),
+        db.feedMovements.toArray(),
+      ]);
+      setSettings(s);
+      setProductions(prods);
+      setFlockGroups(fg);
+      setExpenses(exps);
+      setFeedMovements(fms);
 
-    const flockLayersCount = getActiveLayingHensFromFlock(fg);
-    if (flockLayersCount > 0) {
-      setProdForm(prev => ({ ...prev, activeHenCount: flockLayersCount }));
-    } else if (prods.length > 0) {
-      setProdForm(prev => ({ ...prev, activeHenCount: Math.max(0, prods[0].activeHenCount - prods[0].dailyMortality) }));
+      const flockLayersCount = getActiveLayingHensFromFlock(fg);
+      if (flockLayersCount > 0) {
+        setProdForm(prev => ({ ...prev, activeHenCount: flockLayersCount }));
+      } else if (prods.length > 0) {
+        setProdForm(prev => ({ ...prev, activeHenCount: Math.max(0, prods[0].activeHenCount - prods[0].dailyMortality) }));
+      }
+      setSales(sl);
+      setCustomers(custs);
+      setDebtPayments(pays);
+    } catch (err) {
+      console.error('Error loading production data:', err);
+    } finally {
+      setLoading(false);
     }
-    setSales(sl);
-    setCustomers(custs);
-    setDebtPayments(pays);
-    setLoading(false);
   }
 
   // --- Production Actions ---
@@ -362,6 +409,30 @@ export default function ProductionPage() {
   }
 
   // --- Sales Actions ---
+  function getDefaultPriceForType(type: SaleType, unitType: 'unit' | 'tray'): number {
+    const prices = settings?.sellingPrices;
+    if (!prices) return 0;
+    if (type === 'eggs') return unitType === 'tray' ? prices.tray : prices.egg;
+    if (type === 'fertilizedEggs') return prices.fertilizedEgg;
+    if (type === 'chicks') return prices.chick;
+    if (type === 'culledHens') return prices.culledHen;
+    if (type === 'males') return prices.maleBroiler;
+    if (type === 'manure') return prices.manure;
+    return 0;
+  }
+
+  function pickPreferredBirdGroup(type: BirdSaleType): FlockGroup | undefined {
+    const candidates = flockGroups.filter(g => g.id && getAvailableCountForGroup(g, type) > 0);
+    if (candidates.length === 0) return undefined;
+    const preferred =
+      type === 'chicks'
+        ? candidates.find(g => g.category === 'chicks')
+        : type === 'males'
+          ? candidates.find(g => g.category === 'roosters' || g.category === 'broilers')
+          : candidates.find(g => g.category === 'layers');
+    return preferred || candidates[0];
+  }
+
   function openCreateSaleModal() {
     setEditingSaleId(null);
     setSaleForm({
@@ -375,7 +446,31 @@ export default function ProductionPage() {
       paymentStatus: 'paid',
       paidAmount: settings?.sellingPrices.tray || 45,
       notes: '',
+      flockGroupId: '',
+      birdAge: '',
     });
+    setShowSaleForm(true);
+  }
+
+  function openBirdSaleModal(defaultType: BirdSaleType) {
+    setEditingSaleId(null);
+    const defaultGroup = pickPreferredBirdGroup(defaultType);
+    const price = getDefaultPriceForType(defaultType, 'unit');
+    setSaleForm({
+      date: todayISO(),
+      type: defaultType,
+      quantity: 1,
+      unitType: 'unit',
+      unitPrice: price,
+      buyerName: '',
+      customerId: '',
+      paymentStatus: 'paid',
+      paidAmount: price,
+      notes: '',
+      flockGroupId: defaultGroup?.id ?? '',
+      birdAge: defaultGroup ? formatDefaultBirdAge(defaultGroup) : '',
+    });
+    setTab('sales');
     setShowSaleForm(true);
   }
 
@@ -392,12 +487,44 @@ export default function ProductionPage() {
       paymentStatus: sale.paymentStatus || 'paid',
       paidAmount: getSalePaidAmount(sale),
       notes: sale.notes || '',
+      flockGroupId: '',
+      birdAge: '',
     });
     setShowSaleForm(true);
   }
 
+  const isNewBirdSale = !editingSaleId && isBirdSaleType(saleForm.type);
+  const matchingBirdGroups = isBirdSaleType(saleForm.type)
+    ? flockGroups.filter(g => g.id && getAvailableCountForGroup(g, saleForm.type as BirdSaleType) > 0)
+    : [];
+  const selectedBirdGroup =
+    saleForm.flockGroupId !== ''
+      ? flockGroups.find(g => g.id === Number(saleForm.flockGroupId))
+      : undefined;
+  const availableInSelectedGroup =
+    selectedBirdGroup && isBirdSaleType(saleForm.type)
+      ? getAvailableCountForGroup(selectedBirdGroup, saleForm.type)
+      : 0;
+  const birdSaleInvalid =
+    isNewBirdSale &&
+    (!selectedBirdGroup ||
+      !Number.isInteger(saleForm.quantity) ||
+      saleForm.quantity <= 0 ||
+      saleForm.quantity > availableInSelectedGroup);
+
   async function saveSale() {
-    const total = saleForm.quantity * saleForm.unitPrice;
+    const qty = Number(saleForm.quantity);
+    const unitPrice = Number(saleForm.unitPrice);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      showError('يرجى إدخال كمية صالحة أكبر من صفر');
+      return;
+    }
+    if (!Number.isFinite(unitPrice) || unitPrice < 0) {
+      showError('يرجى إدخال سعر وحدة صالح');
+      return;
+    }
+
+    const total = Math.round(qty * unitPrice * 100) / 100;
     const paidAmount =
       saleForm.paymentStatus === 'paid'
         ? total
@@ -405,18 +532,68 @@ export default function ProductionPage() {
           ? 0
           : Math.min(total, Math.max(0, Number(saleForm.paidAmount) || 0));
     const paymentStatus: PaymentStatus =
-      paidAmount >= total ? 'paid' : paidAmount > 0 ? 'partial' : 'unpaid';
+      paidAmount >= total - 0.01 ? 'paid' : paidAmount > 0 ? 'partial' : 'unpaid';
 
     const selectedCust = saleForm.customerId
       ? customers.find(c => c.id === Number(saleForm.customerId))
       : undefined;
 
+    if (!editingSaleId && isBirdSaleType(saleForm.type)) {
+      if (!selectedBirdGroup || !selectedBirdGroup.id) {
+        showError('يرجى اختيار القطيع الذي تم البيع منه');
+        return;
+      }
+      if (!Number.isInteger(qty) || qty > availableInSelectedGroup) {
+        showError(
+          `العدد المطلوب (${qty}) يتجاوز المتاح في "${selectedBirdGroup.name}" (${availableInSelectedGroup} ${getBirdUnitLabel(saleForm.type)}).`
+        );
+        return;
+      }
+
+      const groupName = selectedBirdGroup.name;
+      const ok = await runAction(
+        async () => {
+          const res = await fetch('/api/transactions/bird-sale', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              date: saleForm.date,
+              type: saleForm.type,
+              flockGroupId: selectedBirdGroup.id,
+              quantity: qty,
+              unitPrice,
+              birdAge: saleForm.birdAge.trim() || undefined,
+              customerId: selectedCust ? selectedCust.id : null,
+              buyerName: (selectedCust ? selectedCust.name : saleForm.buyerName).trim() || undefined,
+              paymentStatus,
+              paidAmount,
+              notes: saleForm.notes.trim() || undefined,
+            }),
+          });
+          if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            throw new Error(errData?.error || 'تعذر تسجيل بيع الطيور وتحديث القطيع');
+          }
+        },
+        {
+          successMessage: `تم تسجيل البيع وخصم ${qty} من "${groupName}" تلقائياً`,
+          errorMessage: 'تعذر تسجيل بيع الطيور',
+        }
+      );
+      if (ok) {
+        setShowSaleForm(false);
+        setEditingSaleId(null);
+        await loadData();
+      }
+      return;
+    }
+
     const payload = {
       date: saleForm.date,
       type: saleForm.type,
-      quantity: saleForm.quantity,
+      quantity: qty,
       unitType: saleForm.unitType,
-      unitPrice: saleForm.unitPrice,
+      unitPrice,
       total,
       customerId: selectedCust ? selectedCust.id : null,
       buyerName: selectedCust ? selectedCust.name : saleForm.buyerName,
@@ -458,6 +635,18 @@ export default function ProductionPage() {
   const eggInventory = computeEggInventorySummary(productions, sales, unitEggPrice);
   const currentEggsStock = eggInventory.currentEggsStock;
   const currentStockEstimatedValue = eggInventory.estimatedValue;
+  const eggProfit = computeEggProductionProfitSummary(
+    sales,
+    expenses,
+    feedMovements,
+    currentEggsStock,
+    unitEggPrice
+  );
+  const feedBreakdown = summarizeFeedExpensesByTarget(expenses, feedMovements);
+  const directEggExpenseRows = [
+    ...eggProfit.layerFeedExpenses,
+    ...eggProfit.otherEggDirectExpenses,
+  ].sort((a, b) => b.date.localeCompare(a.date) || (b.id ?? 0) - (a.id ?? 0));
 
   // --- Quick "تم البيع" & Partial Sale (بيع جزئي أو كامل للمخزون) ---
   function openQuickSell(availableEggs: number, mode: 'full' | 'partial' = 'full') {
@@ -909,8 +1098,172 @@ export default function ProductionPage() {
               <CheckCircle2 className="w-4 h-4" />
               <span>تم البيع (الكل / صواني)</span>
             </button>
+            <button
+              onClick={() => openBirdSaleModal('males')}
+              className="flex items-center justify-center gap-2 px-5 py-3.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold shadow-md hover:shadow-lg transition transform active:scale-95 text-sm"
+            >
+              <ShoppingCart className="w-4 h-4" />
+              <span>بيع ديوك / كتاكيت</span>
+            </button>
           </div>
         </div>
+      </Card>
+
+      {/* مصاريف البيض وصافي الربح */}
+      <Card className="p-5 mb-6 border-slate-200 bg-gradient-to-br from-slate-50/60 to-white">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+          <div className="flex items-center gap-2">
+            <Wallet className="w-5 h-5 text-emerald-600" />
+            <h3 className="font-bold text-slate-800">مصاريف البيض وصافي الربح</h3>
+            <Badge color={eggProfit.eggNetProfit > 0 ? 'green' : eggProfit.eggNetProfit < 0 ? 'red' : 'slate'}>
+              {eggProfit.eggNetProfit > 0 ? 'ربح صافي' : eggProfit.eggNetProfit < 0 ? 'عجز حالياً' : 'نقطة التعادل'}
+            </Badge>
+          </div>
+          <div className="flex items-center gap-3 text-xs">
+            <button
+              type="button"
+              onClick={() => setShowEggExpenseDetails(v => !v)}
+              className="flex items-center gap-1 font-bold text-blue-600 hover:text-blue-800"
+            >
+              {showEggExpenseDetails ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              {showEggExpenseDetails
+                ? 'إخفاء تفاصيل المصاريف'
+                : `تفاصيل مصاريف البيض (${directEggExpenseRows.length} بنود)`}
+            </button>
+            <Link
+              href="/expenses"
+              className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold transition"
+            >
+              إدارة المصاريف والأعلاف
+            </Link>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
+            <p className="text-xs font-medium text-emerald-700">مداخيل البيض المباع</p>
+            <p className="text-lg font-black text-emerald-900 mt-0.5">{formatCurrency(eggProfit.eggSalesRevenue, sym)}</p>
+            <p className="text-[11px] text-emerald-700 mt-0.5">
+              {eggProfit.eggSalesCount} بيضة مباعة
+              {eggProfit.revenuePerEggSold !== null ? ` • ${formatCurrency(eggProfit.revenuePerEggSold, sym)}/بيضة` : ''}
+            </p>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-red-50/70 border border-red-200">
+            <p className="text-xs font-medium text-red-700">مصاريف البيض وعلف البياض</p>
+            <p className="text-lg font-black text-red-900 mt-0.5">{formatCurrency(eggProfit.totalDirectEggExpenses, sym)}</p>
+            <p className="text-[11px] text-red-700 mt-0.5">
+              {formatNumber(eggProfit.layerFeedKg)} كغ علف بياض
+              {eggProfit.costPerEggSold !== null ? ` • تكلفة: ${formatCurrency(eggProfit.costPerEggSold, sym)}/بيضة` : ''}
+            </p>
+          </div>
+
+          <div className={cn(
+            'p-3.5 rounded-xl border',
+            eggProfit.eggNetProfit > 0
+              ? 'bg-emerald-50 border-emerald-300'
+              : eggProfit.eggNetProfit < 0
+                ? 'bg-rose-50 border-rose-300'
+                : 'bg-slate-50 border-slate-300'
+          )}>
+            <div className="flex items-center justify-between gap-1">
+              <p className="text-xs font-bold text-slate-700">صافي الربح (بعد المصاريف)</p>
+              {eggProfit.eggNetProfit >= 0 ? (
+                <TrendingUp className="w-4 h-4 text-emerald-600" />
+              ) : (
+                <TrendingDown className="w-4 h-4 text-rose-600" />
+              )}
+            </div>
+            <p className={cn(
+              'text-lg font-black mt-0.5',
+              eggProfit.eggNetProfit > 0 ? 'text-emerald-700' : eggProfit.eggNetProfit < 0 ? 'text-rose-700' : 'text-slate-800'
+            )}>
+              {eggProfit.eggNetProfit > 0 ? '+' : ''}{formatCurrency(eggProfit.eggNetProfit, sym)}
+            </p>
+            <p className="text-[11px] text-slate-600 mt-0.5">
+              {eggProfit.marginPercent !== null ? `الهامش: ${formatPercent(eggProfit.marginPercent)}` : '—'}
+              {eggProfit.profitPerEggSold !== null ? ` • ${eggProfit.profitPerEggSold > 0 ? '+' : ''}${formatCurrency(eggProfit.profitPerEggSold, sym)}/بيضة` : ''}
+            </p>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200">
+            <p className="text-xs font-medium text-blue-700">الربح باحتساب المخزون الحالي</p>
+            <p className={cn(
+              'text-lg font-black mt-0.5',
+              eggProfit.eggProfitWithStock >= 0 ? 'text-blue-900' : 'text-rose-700'
+            )}>
+              {eggProfit.eggProfitWithStock > 0 ? '+' : ''}{formatCurrency(eggProfit.eggProfitWithStock, sym)}
+            </p>
+            <p className="text-[11px] text-blue-700 mt-0.5">
+              +{formatCurrency(eggProfit.currentStockEstimatedValue, sym)} قيمة {currentEggsStock} بيضة غير مباعة
+            </p>
+          </div>
+        </div>
+
+        {/* ملاحظات الشفافية وعزل مصاريف الكتاكيت والعلف العام */}
+        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-slate-600 bg-white border border-slate-200 rounded-lg px-3 py-2">
+          <span>
+            ✅ تم عزل مصاريف علف الكتاكيت ({formatCurrency(feedBreakdown.chicks.totalCost, sym)} • {formatNumber(feedBreakdown.chicks.totalKg)} كغ) ومصاريف الفقاسة والأدوية عن ربح البيض.
+          </span>
+          {eggProfit.unassignedFeedCost > 0 && (
+            <span className="text-amber-700 font-semibold">
+              ⚠️ علف عام غير مصنّف: {formatCurrency(eggProfit.unassignedFeedCost, sym)} (لو حُسب مع البيض يصبح الصافي: {formatCurrency(eggProfit.eggNetProfitIncludingUnassignedFeed, sym)})
+            </span>
+          )}
+          {eggProfit.generalFlockSharedCost > 0 && (
+            <span className="text-slate-500">
+              • نقل وتنظيف عام للقطيع: {formatCurrency(eggProfit.generalFlockSharedCost, sym)} (غير مخصوم أعلاه)
+            </span>
+          )}
+        </div>
+
+        {/* جدول تفاصيل مصاريف البيض والدجاج البياض */}
+        {showEggExpenseDetails && (
+          <div className="mt-4 overflow-x-auto border border-slate-200 rounded-xl bg-white">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>التاريخ</th>
+                  <th>الوصف</th>
+                  <th>الوزن</th>
+                  <th>المبلغ</th>
+                </tr>
+              </thead>
+              <tbody>
+                {directEggExpenseRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="text-center py-4 text-slate-400">
+                      لا توجد مصاريف بيض أو علف بياض مسجلة بعد
+                    </td>
+                  </tr>
+                ) : (
+                  directEggExpenseRows.map(e => {
+                    const kg = extractFeedKgForExpense(e, feedMovements);
+                    return (
+                      <tr key={e.id}>
+                        <td className="font-medium">{formatDate(e.date)}</td>
+                        <td>{e.description}</td>
+                        <td>{kg > 0 ? `${kg} كغ` : '—'}</td>
+                        <td className="font-bold text-red-600">{formatCurrency(e.total, sym)}</td>
+                      </tr>
+                    );
+                  })
+                )}
+                {eggProfit.unassignedFeedExpenses.map(e => (
+                  <tr key={`unassigned-${e.id}`} className="bg-amber-50/50">
+                    <td className="font-medium">{formatDate(e.date)}</td>
+                    <td>
+                      {e.description}{' '}
+                      <Badge color="amber">علف غير مصنّف</Badge>
+                    </td>
+                    <td>—</td>
+                    <td className="font-bold text-amber-700">{formatCurrency(e.total, sym)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </Card>
 
       {/* Tabs */}
@@ -1517,6 +1870,14 @@ export default function ProductionPage() {
               <PackageCheck className="w-5 h-5" />
               بيع كامل المخزون ({currentEggsStock} بيضة)
             </button>
+            <button onClick={() => openBirdSaleModal('males')} className="flex items-center gap-2 px-5 py-2.5 bg-amber-600 text-white rounded-xl font-medium hover:bg-amber-700 transition">
+              <ShoppingCart className="w-5 h-5" />
+              بيع ديوك / فروج
+            </button>
+            <button onClick={() => openBirdSaleModal('chicks')} className="flex items-center gap-2 px-5 py-2.5 bg-orange-500 text-white rounded-xl font-medium hover:bg-orange-600 transition">
+              <ShoppingCart className="w-5 h-5" />
+              بيع كتاكيت
+            </button>
           </div>
 
           {/* Sales Summary */}
@@ -1599,7 +1960,14 @@ export default function ProductionPage() {
                             )}
                           </div>
                         </td>
-                        <td className="text-slate-500">{s.buyerName || '—'}</td>
+                        <td className="text-slate-500">
+                          <div>{s.buyerName || '—'}</div>
+                          {s.notes && (
+                            <div className="text-[11px] text-slate-400 mt-0.5 max-w-[260px] truncate" title={s.notes}>
+                              {s.notes}
+                            </div>
+                          )}
+                        </td>
                         <td className="text-center">
                           <div className="flex items-center justify-center gap-1.5">
                             {remaining > 0 && (
@@ -1653,35 +2021,132 @@ export default function ProductionPage() {
                 <label className="block text-sm font-medium text-slate-700 mb-1">النوع</label>
                 <select value={saleForm.type} onChange={e => {
                   const type = e.target.value as SaleType;
-                  const prices = settings?.sellingPrices;
-                  let price = 0;
-                  if (prices) {
-                    if (type === 'eggs') price = saleForm.unitType === 'tray' ? prices.tray : prices.egg;
-                    else if (type === 'fertilizedEggs') price = prices.fertilizedEgg;
-                    else if (type === 'chicks') price = prices.chick;
-                    else if (type === 'culledHens') price = prices.culledHen;
-                    else if (type === 'males') price = prices.maleBroiler;
-                    else if (type === 'manure') price = prices.manure;
+                  if (isBirdSaleType(type)) {
+                    const defaultGroup = pickPreferredBirdGroup(type);
+                    const price = getDefaultPriceForType(type, 'unit');
+                    setSaleForm(p => ({
+                      ...p,
+                      type,
+                      unitType: 'unit',
+                      unitPrice: price,
+                      flockGroupId: defaultGroup?.id ?? '',
+                      birdAge: defaultGroup ? formatDefaultBirdAge(defaultGroup) : '',
+                      paidAmount: p.paymentStatus === 'paid' ? p.quantity * price : p.paidAmount,
+                    }));
+                  } else {
+                    const nextUnitType: 'unit' | 'tray' = type === 'eggs' ? saleForm.unitType : 'unit';
+                    const price = getDefaultPriceForType(type, nextUnitType);
+                    setSaleForm(p => ({
+                      ...p,
+                      type,
+                      unitType: nextUnitType,
+                      unitPrice: price,
+                      flockGroupId: '',
+                      birdAge: '',
+                      paidAmount: p.paymentStatus === 'paid' ? p.quantity * price : p.paidAmount,
+                    }));
                   }
-                  setSaleForm(p => ({ ...p, type, unitPrice: price }));
                 }} className="w-full px-3 py-2 border border-slate-300 rounded-lg">
                   {Object.entries(SALE_TYPE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
                 </select>
               </div>
+              {isNewBirdSale && isBirdSaleType(saleForm.type) && (
+                <div className="col-span-2 bg-amber-50/80 border border-amber-200 rounded-xl p-3 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-amber-800">
+                      ربط تلقائي بالقطيع (سيتم خصم العدد وتحديث حركة القطيع والتربية تلقائياً)
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-sm font-medium text-slate-700 mb-1">
+                        القطيع الذي تم البيع منه *
+                      </label>
+                      <select
+                        value={saleForm.flockGroupId}
+                        onChange={e => {
+                          const gid = e.target.value;
+                          const grp = flockGroups.find(g => g.id === Number(gid));
+                          setSaleForm(p => ({
+                            ...p,
+                            flockGroupId: gid,
+                            birdAge: grp ? formatDefaultBirdAge(grp) : '',
+                          }));
+                        }}
+                        className="w-full px-3 py-2 border border-amber-300 bg-white rounded-lg text-sm"
+                      >
+                        <option value="">-- اختر القطيع --</option>
+                        {matchingBirdGroups.map(g => (
+                          <option key={g.id} value={g.id}>
+                            {g.name} — متاح: {getAvailableCountForGroup(g, saleForm.type as BirdSaleType)} {getBirdUnitLabel(saleForm.type as BirdSaleType)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-700 mb-1">
+                        عمر الطيور / الكتاكيت
+                      </label>
+                      <input
+                        type="text"
+                        value={saleForm.birdAge}
+                        onChange={e => setSaleForm(p => ({ ...p, birdAge: e.target.value }))}
+                        placeholder="مثال: 17 يوم (2 أسبوع) أو 24 أسبوع"
+                        className="w-full px-3 py-2 border border-amber-300 bg-white rounded-lg text-sm"
+                      />
+                    </div>
+                  </div>
+                  {matchingBirdGroups.length === 0 ? (
+                    <p className="text-xs font-bold text-red-600 flex items-center gap-1">
+                      <AlertCircle className="w-3.5 h-3.5" />
+                      لا يوجد حالياً أي قطيع يحتوي على {getBirdUnitLabel(saleForm.type)} متاح للبيع.
+                    </p>
+                  ) : selectedBirdGroup ? (
+                    saleForm.quantity > availableInSelectedGroup ? (
+                      <p className="text-xs font-bold text-red-600 flex items-center gap-1">
+                        <AlertCircle className="w-3.5 h-3.5" />
+                        العدد المطلوب ({saleForm.quantity}) يتجاوز المتاح في «{selectedBirdGroup.name}» ({availableInSelectedGroup}).
+                      </p>
+                    ) : (
+                      <p className="text-xs font-semibold text-emerald-700">
+                        المتاح حالياً: {availableInSelectedGroup} • سيتبقى بالقطيع بعد البيع: {Math.max(0, availableInSelectedGroup - (Number(saleForm.quantity) || 0))} {getBirdUnitLabel(saleForm.type)}
+                      </p>
+                    )
+                  ) : (
+                    <p className="text-xs font-medium text-amber-700">
+                      يرجى اختيار القطيع لتحديد المتاح وخصم العدد تلقائياً.
+                    </p>
+                  )}
+                </div>
+              )}
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">الكمية</label>
-                <input type="number" value={saleForm.quantity} onChange={e => setSaleForm(p => ({ ...p, quantity: +e.target.value }))} className="w-full px-3 py-2 border border-slate-300 rounded-lg" />
+                <input
+                  type="number"
+                  min="1"
+                  max={isNewBirdSale && selectedBirdGroup ? availableInSelectedGroup : undefined}
+                  step="1"
+                  value={saleForm.quantity}
+                  onChange={e => setSaleForm(p => ({ ...p, quantity: +e.target.value }))}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                />
               </div>
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">الوحدة</label>
-                <select value={saleForm.unitType} onChange={e => {
-                  const ut = e.target.value as 'unit' | 'tray';
-                  const price = ut === 'tray' ? (settings?.sellingPrices.tray || 45) : (settings?.sellingPrices.egg || 1.5);
-                  setSaleForm(p => ({ ...p, unitType: ut, unitPrice: saleForm.type === 'eggs' ? price : p.unitPrice }));
-                }} className="w-full px-3 py-2 border border-slate-300 rounded-lg">
-                  <option value="unit">وحدة (بيضة)</option>
-                  <option value="tray">صينية (30 بيضة)</option>
-                </select>
+                {isBirdSaleType(saleForm.type) ? (
+                  <div className="w-full px-3 py-2 border border-slate-200 bg-slate-50 rounded-lg text-sm text-slate-600">
+                    رأس / طائر ({getBirdUnitLabel(saleForm.type)})
+                  </div>
+                ) : (
+                  <select value={saleForm.unitType} onChange={e => {
+                    const ut = e.target.value as 'unit' | 'tray';
+                    const price = ut === 'tray' ? (settings?.sellingPrices.tray || 45) : (settings?.sellingPrices.egg || 1.5);
+                    setSaleForm(p => ({ ...p, unitType: ut, unitPrice: saleForm.type === 'eggs' ? price : p.unitPrice }));
+                  }} className="w-full px-3 py-2 border border-slate-300 rounded-lg">
+                    <option value="unit">وحدة (بيضة)</option>
+                    <option value="tray">صينية (30 بيضة)</option>
+                  </select>
+                )}
               </div>
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">سعر الوحدة ({sym})</label>
@@ -1743,6 +2208,16 @@ export default function ProductionPage() {
                   />
                 </div>
               )}
+              <div className="col-span-2">
+                <label className="block text-sm font-medium text-slate-700 mb-1">ملاحظات إضافية</label>
+                <input
+                  type="text"
+                  value={saleForm.notes}
+                  onChange={e => setSaleForm(p => ({ ...p, notes: e.target.value }))}
+                  placeholder="اختياري..."
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                />
+              </div>
               <div className="col-span-2 bg-emerald-50 rounded-lg p-3 text-center">
                 <span className="text-lg font-bold text-emerald-700">المجموع: {formatCurrency(saleForm.quantity * saleForm.unitPrice, sym)}</span>
                 {saleForm.paymentStatus !== 'paid' && (
@@ -1759,7 +2234,11 @@ export default function ProductionPage() {
               <button onClick={() => setShowSaleForm(false)} className="flex-1 py-3 border border-slate-300 text-slate-700 rounded-xl font-bold hover:bg-slate-50 transition">
                 إلغاء
               </button>
-              <button onClick={saveSale} className="flex-1 py-3 bg-emerald-600 text-white rounded-xl font-bold hover:bg-emerald-700 transition">
+              <button
+                onClick={saveSale}
+                disabled={busy || birdSaleInvalid}
+                className="flex-1 py-3 bg-emerald-600 text-white rounded-xl font-bold hover:bg-emerald-700 transition disabled:opacity-50 disabled:cursor-not-allowed"
+              >
                 {editingSaleId ? 'حفظ التعديلات' : 'حفظ البيع'}
               </button>
             </div>

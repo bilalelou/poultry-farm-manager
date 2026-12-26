@@ -8,7 +8,6 @@ import { db, getSettings, updateSettings, DEFAULT_SETTINGS } from '@/lib/db';
 import { useActionToast } from '@/lib/use-action-toast';
 import type { Settings } from '@/lib/types';
 import { Settings as SettingsIcon, Download, Upload, RotateCcw, Check, RefreshCw, Shield } from 'lucide-react';
-import { seedDatabase } from '@/lib/seed';
 
 export default function SettingsPage() {
   const router = useRouter();
@@ -63,7 +62,10 @@ export default function SettingsPage() {
   }
 
   useEffect(() => {
-    getSettings().then(s => { setSettings(s); setLoading(false); });
+    getSettings()
+      .then(s => setSettings(s))
+      .catch(err => console.error('Error loading settings:', err))
+      .finally(() => setLoading(false));
   }, []);
 
   async function save() {
@@ -95,11 +97,16 @@ export default function SettingsPage() {
   async function loadRealData() {
     const ok = await runAction(
       async () => {
-        await seedDatabase(true);
+        // تنفيذ التهيئة عبر الخادم فقط لاحترام قفل الإنتاج ALLOW_PROD_SEED وصلاحية المدير
+        const res = await fetch('/api/seed', { method: 'POST' });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData?.error || 'تعذر إعادة تحميل البيانات الافتراضية');
+        }
         const s = await getSettings();
         setSettings(s);
       },
-      { errorMessage: 'تعذر إعادة تحميل البيانات الافتراضية' }
+      { errorMessage: 'تعذر إعادة تحميل البيانات الافتراضية (معطّلة في الإنتاج لحماية بياناتك)' }
     );
     if (ok) {
       setImportStatus('✅ تم تصفير البيانات وتحميل بيانات مشروعك الحقيقية بنجاح!');
