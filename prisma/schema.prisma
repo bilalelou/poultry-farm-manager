@@ -397,6 +397,28 @@ model VaccinationRecord {
   createdAt      DateTime @default(now())
 }
 
+// === حجوزات الكتاكيت المسبقة ===
+model ChickReservation {
+  id               Int      @id @default(autoincrement())
+  date             String   // تاريخ تسجيل الحجز (YYYY-MM-DD)
+  customerName     String   // اسم الزبون
+  phone            String?  // رقم الهاتف / واتساب
+  city             String?  // المدينة / المنطقة
+  customerId       Int?     // ربط اختياري بزبون مسجل
+  incubatorBatchId Int?     // ربط اختياري بدفعة فقاسة (مثل F2612-17)
+  batchCode        String?  // رمز الدفعة للعرض السريع
+  expectedDate     String?  // تاريخ التسليم المتوقع
+  quantity         Int      // عدد الكتاكيت المحجوزة
+  unitPrice        Float    // الثمن المتفق عليه للكتكوت
+  totalAmount      Float    // الإجمالي (quantity * unitPrice)
+  depositAmount    Float    @default(0) // العربون / التسبيق المدفوع
+  status           String   @default("reserved") // reserved | confirmed | delivered | cancelled
+  deliveredSaleId  Int?     // معرّف عملية البيع بعد التسليم
+  notes            String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+}
+
 // === حسابات المستخدمين والمصادقة ===
 model User {
   id           Int      @id @default(autoincrement())

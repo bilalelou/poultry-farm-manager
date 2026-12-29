@@ -31,6 +31,7 @@ import {
   Terminal,
   LogOut,
   Bot,
+  BookmarkCheck,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -41,6 +42,7 @@ const NAV_ITEMS = [
   { href: '/cooperative', label: 'تسيير التعاونية', icon: Building2 },
   { href: '/investors', label: 'المستثمرون وقيمة المشروع', icon: Briefcase },
   { href: '/incubator', label: 'الفقاسة', icon: Egg },
+  { href: '/reservations', label: 'حجوزات الكتاكيت', icon: BookmarkCheck },
   { href: '/rearing', label: 'التربية', icon: TrendingUp },
   { href: '/production', label: 'الإنتاج والمبيعات', icon: CalendarDays },
   { href: '/expenses', label: 'المصاريف', icon: Wallet },

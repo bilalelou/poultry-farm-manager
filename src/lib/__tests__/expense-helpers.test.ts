@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   classifyFeedExpense,
   computeEggProductionProfitSummary,
+  computeEggProfitGoalForecast,
   summarizeExpenses,
   summarizeFeedExpensesByTarget,
 } from '../expense-helpers';
@@ -107,5 +108,84 @@ describe('feed separation and egg profit summary', () => {
     expect(summary.eggNetProfitIncludingUnassignedFeed).toBe(-50);
     expect(summary.generalFlockSharedCost).toBe(145);
     expect(summary.eggNetProfitIncludingShared).toBe(-195);
+  });
+});
+
+describe('computeEggProfitGoalForecast', () => {
+  it('excludes partial today row and forecasts days to 500 MAD goal accurately', () => {
+    const prods = [
+      { date: '2026-12-22', totalEggsCollected: 10, netSaleableEggs: 10, activeHenCount: 35 },
+      { date: '2026-12-23', totalEggsCollected: 10, netSaleableEggs: 10, activeHenCount: 35 },
+      { date: '2026-12-24', totalEggsCollected: 10, netSaleableEggs: 10, activeHenCount: 35 },
+      { date: '2026-12-25', totalEggsCollected: 10, netSaleableEggs: 10, activeHenCount: 35 },
+      { date: '2026-12-26', totalEggsCollected: 10, netSaleableEggs: 10, activeHenCount: 35 },
+      { date: '2026-12-27', totalEggsCollected: 10, netSaleableEggs: 10, activeHenCount: 35 },
+      { date: '2026-12-28', totalEggsCollected: 10, netSaleableEggs: 10, activeHenCount: 35 },
+      { date: '2026-12-29', totalEggsCollected: 2, netSaleableEggs: 2, activeHenCount: 35 },
+    ];
+    const eggSales = [
+      { date: '2026-12-29', type: 'eggs' as const, quantity: 30, unitType: 'unit' as const, total: 67.5 },
+    ];
+    const layerFeed = [
+      { date: '2026-11-24', total: 450 },
+    ];
+
+    const f = computeEggProfitGoalForecast({
+      targetProfit: 500,
+      currentNetProfit: 17.5,
+      productions: prods,
+      eggSales,
+      layerFeedExpenses: layerFeed,
+      activeHenCount: 35,
+      fallbackEggPrice: 2,
+      layerFeedPricePerKg: 5,
+      dailyLayerFeedGramsPerHen: 100,
+      todayIso: '2026-12-29',
+    });
+
+    expect(f.avgEggsPerDay).toBe(10);
+    expect(f.avgSellingPrice).toBe(2.25);
+    expect(f.dailyRevenueEstimate).toBe(22.5);
+    expect(f.recordedDailyFeedCost).toBe(12.5); // 450 / 36 days
+    expect(f.dailyNetProfitRecorded).toBe(10);
+    expect(f.remainingProfit).toBe(482.5);
+    expect(f.daysToGoalRecorded).toBe(49);
+    expect(f.estimatedDateRecorded).toBe('2027-02-16');
+    expect(f.standardDailyFeedCost).toBe(17.5);
+    expect(f.dailyNetProfitStandard).toBe(5);
+    expect(f.daysToGoalStandard).toBe(97);
+    expect(f.targetEggsAt60Pct).toBe(21);
+    expect(f.dailyNetProfitAt60Pct).toBe(29.75);
+    expect(f.daysToGoalAt60Pct).toBe(17);
+  });
+
+  it('returns 0 days when goal already reached and null when daily net is non-positive', () => {
+    const done = computeEggProfitGoalForecast({
+      targetProfit: 100,
+      currentNetProfit: 120,
+      productions: [],
+      eggSales: [],
+      layerFeedExpenses: [],
+      activeHenCount: 35,
+      fallbackEggPrice: 2,
+      todayIso: '2026-12-29',
+    });
+    expect(done.remainingProfit).toBe(0);
+    expect(done.progressPercent).toBe(100);
+    expect(done.daysToGoalRecorded).toBe(0);
+
+    const negative = computeEggProfitGoalForecast({
+      targetProfit: 500,
+      currentNetProfit: 0,
+      productions: [{ date: '2026-12-28', totalEggsCollected: 3, netSaleableEggs: 3, activeHenCount: 35 }],
+      eggSales: [],
+      layerFeedExpenses: [{ date: '2026-12-28', total: 50 }],
+      activeHenCount: 35,
+      fallbackEggPrice: 2,
+      todayIso: '2026-12-29',
+    });
+    expect(negative.dailyNetProfitRecorded).toBeLessThan(0);
+    expect(negative.daysToGoalRecorded).toBeNull();
+    expect(negative.estimatedDateRecorded).toBeNull();
   });
 });

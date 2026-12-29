@@ -478,6 +478,24 @@ export const alertCreateSchema = z.object({
   isRead: z.boolean().optional(),
 });
 
+export const chickReservationCreateSchema = z.object({
+  date: dateStr,
+  customerName: nonEmptyStr(200),
+  phone: str(50).nullish(),
+  city: str(120).nullish(),
+  customerId: posInt.nullish(),
+  incubatorBatchId: posInt.nullish(),
+  batchCode: str(80).nullish(),
+  expectedDate: str(40).nullish(),
+  quantity: posInt.max(100_000),
+  unitPrice: nonNegNum,
+  totalAmount: nonNegNum,
+  depositAmount: nonNegNum.optional(),
+  status: z.enum(['reserved', 'confirmed', 'delivered', 'cancelled']).optional(),
+  deliveredSaleId: posInt.nullish(),
+  notes: str(2000).nullish(),
+});
+
 export const DB_CREATE_SCHEMAS = {
   settings: settingsCreateSchema,
   incubatorBatches: incubatorBatchCreateSchema,
@@ -504,6 +522,7 @@ export const DB_CREATE_SCHEMAS = {
   systemLogs: systemLogCreateSchema,
   vaccinationRecords: vaccinationRecordCreateSchema,
   alerts: alertCreateSchema,
+  chickReservations: chickReservationCreateSchema,
 } as const;
 
 export const DB_UPDATE_SCHEMAS = {
@@ -540,6 +559,7 @@ export const DB_UPDATE_SCHEMAS = {
   systemLogs: systemLogCreateSchema.partial(),
   vaccinationRecords: vaccinationRecordCreateSchema.partial(),
   alerts: alertCreateSchema.partial(),
+  chickReservations: chickReservationCreateSchema.partial(),
 } as const;
 
 export type DbResourceName = keyof typeof DB_CREATE_SCHEMAS;
@@ -615,6 +635,7 @@ export const backupPayloadSchema = z
     cooperativeMeetings: z.array(z.record(z.string(), z.unknown())).optional(),
     systemLogs: z.array(z.record(z.string(), z.unknown())).optional(),
     vaccinationRecords: z.array(z.record(z.string(), z.unknown())).optional(),
+    chickReservations: z.array(z.record(z.string(), z.unknown())).optional(),
   })
   .strict();
 

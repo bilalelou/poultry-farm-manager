@@ -10,6 +10,7 @@ import type { DailyProduction, Sale, Settings, SaleType, Customer, DebtPayment, 
 import { SALE_TYPE_LABELS, PAYMENT_STATUS_LABELS, COOP_PAYMENT_LABELS } from '@/lib/types';
 import {
   computeEggProductionProfitSummary,
+  computeEggProfitGoalForecast,
   extractFeedKgForExpense,
   summarizeFeedExpensesByTarget,
 } from '@/lib/expense-helpers';
@@ -29,7 +30,7 @@ import {
   type TemperatureChartPoint,
 } from '@/lib/flock-sync';
 import { formatCurrency, formatPercent, formatNumber, formatDate, todayISO, getMonthKey, getDynamicAgeDays, getDynamicAgeWeeks, cn } from '@/lib/utils';
-import { Egg, ShoppingCart, Plus, Edit2, Trash2, CheckCircle2, PackageCheck, Users, HandCoins, Phone, MapPin, AlertCircle, Thermometer, Wallet, TrendingUp, TrendingDown, ChevronDown, ChevronUp } from 'lucide-react';
+import { Egg, ShoppingCart, Plus, Edit2, Trash2, CheckCircle2, PackageCheck, Users, HandCoins, Phone, MapPin, AlertCircle, Thermometer, Wallet, TrendingUp, TrendingDown, ChevronDown, ChevronUp, Target } from 'lucide-react';
 import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ReferenceLine } from 'recharts';
 
 interface TempChartTooltipProps {
@@ -112,6 +113,17 @@ export default function ProductionPage() {
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [feedMovements, setFeedMovements] = useState<FeedMovement[]>([]);
   const [showEggExpenseDetails, setShowEggExpenseDetails] = useState(false);
+  const [profitGoalMad, setProfitGoalMad] = useState<number>(500);
+
+  function handleProfitGoalChange(nextVal: number) {
+    const clean = Number.isFinite(nextVal) && nextVal > 0 ? Math.round(nextVal) : 500;
+    setProfitGoalMad(clean);
+    try {
+      localStorage.setItem('egg_profit_goal_mad', String(clean));
+    } catch {
+      // Ignore storage access errors
+    }
+  }
   const [prodMonth, setProdMonth] = useState('');
   const [prodForm, setProdForm] = useState({
     date: todayISO(), activeHenCount: 0, dailyMortality: 0,
@@ -196,6 +208,15 @@ export default function ProductionPage() {
       setFlockGroups(fg);
       setExpenses(exps);
       setFeedMovements(fms);
+      try {
+        const savedGoal = localStorage.getItem('egg_profit_goal_mad');
+        if (savedGoal) {
+          const parsedGoal = Number(savedGoal);
+          if (Number.isFinite(parsedGoal) && parsedGoal > 0) setProfitGoalMad(parsedGoal);
+        }
+      } catch {
+        // Ignore storage access errors
+      }
 
       const flockLayersCount = getActiveLayingHensFromFlock(fg);
       if (flockLayersCount > 0) {
@@ -643,6 +664,19 @@ export default function ProductionPage() {
     unitEggPrice
   );
   const feedBreakdown = summarizeFeedExpensesByTarget(expenses, feedMovements);
+  const activeLayersForForecast = getActiveLayingHensFromFlock(flockGroups);
+  const eggGoalForecast = computeEggProfitGoalForecast({
+    targetProfit: profitGoalMad,
+    currentNetProfit: eggProfit.eggNetProfit,
+    productions,
+    eggSales: sales,
+    layerFeedExpenses: eggProfit.layerFeedExpenses,
+    activeHenCount: activeLayersForForecast,
+    fallbackEggPrice: unitEggPrice,
+    layerFeedPricePerKg: settings?.feedPrices.layer,
+    dailyLayerFeedGramsPerHen: settings?.dailyFeedConsumption.layer,
+    todayIso: todayISO(),
+  });
   const directEggExpenseRows = [
     ...eggProfit.layerFeedExpenses,
     ...eggProfit.otherEggDirectExpenses,
@@ -1198,6 +1232,101 @@ export default function ProductionPage() {
               +{formatCurrency(eggProfit.currentStockEstimatedValue, sym)} قيمة {currentEggsStock} بيضة غير مباعة
             </p>
           </div>
+        </div>
+
+        {/* مؤشر هدف الربح التفاعلي */}
+        <div className="mt-4 p-4 rounded-xl bg-white border border-slate-200 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Target className="w-4 h-4 text-indigo-600" />
+              <span className="text-sm font-bold text-slate-800">مؤشر هدف الربح من البيض</span>
+              <Badge color={eggGoalForecast.remainingProfit <= 0 ? 'green' : 'blue'}>
+                {eggGoalForecast.remainingProfit <= 0
+                  ? 'تم تحقيق الهدف 🎉'
+                  : `${eggGoalForecast.progressPercent}%`}
+              </Badge>
+            </div>
+            <label className="flex items-center gap-2 text-xs font-medium text-slate-600">
+              <span>الهدف:</span>
+              <input
+                type="number"
+                min={50}
+                step={50}
+                value={profitGoalMad}
+                onChange={e => handleProfitGoalChange(Number(e.target.value))}
+                className="w-24 px-2 py-1 border border-slate-300 rounded-lg text-center font-bold text-slate-800 bg-slate-50"
+              />
+              <span>{sym}</span>
+            </label>
+          </div>
+
+          <div className="space-y-1">
+            <div className="w-full h-3 rounded-full bg-slate-100 overflow-hidden">
+              <div
+                className={cn(
+                  'h-full transition-all duration-300',
+                  eggGoalForecast.remainingProfit <= 0 ? 'bg-emerald-500' : 'bg-indigo-500'
+                )}
+                style={{ width: `${eggGoalForecast.progressPercent}%` }}
+              />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+              <span>
+                المحقق حالياً: <strong className="text-slate-900">{formatCurrency(eggGoalForecast.currentNetProfit, sym)}</strong> من {formatCurrency(eggGoalForecast.targetProfit, sym)}
+              </span>
+              <span>
+                المتبقي للهدف: <strong className="text-indigo-700">{formatCurrency(eggGoalForecast.remainingProfit, sym)}</strong>
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
+            <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+              <p className="text-[11px] text-slate-500 font-medium">بالمعدل الحالي (علف مسجّل)</p>
+              <p className={cn('font-black mt-0.5', eggGoalForecast.dailyNetProfitRecorded > 0 ? 'text-emerald-700' : 'text-rose-600')}>
+                {eggGoalForecast.dailyNetProfitRecorded > 0 ? '+' : ''}{formatCurrency(eggGoalForecast.dailyNetProfitRecorded, sym)} / يوم
+              </p>
+              <p className="text-[11px] text-slate-600 mt-0.5">
+                {eggGoalForecast.daysToGoalRecorded === 0
+                  ? 'تم بلوغ الهدف ✓'
+                  : eggGoalForecast.daysToGoalRecorded !== null && eggGoalForecast.estimatedDateRecorded
+                    ? `~${eggGoalForecast.daysToGoalRecorded} يوم (${formatDate(eggGoalForecast.estimatedDateRecorded)})`
+                    : 'يحتاج زيادة الإنتاج أو السعر'}
+              </p>
+            </div>
+            <div className="p-2.5 rounded-lg bg-amber-50/60 border border-amber-200">
+              <p className="text-[11px] text-amber-800 font-medium">باحتساب العلف القياسي الكامل</p>
+              <p className={cn('font-black mt-0.5', eggGoalForecast.dailyNetProfitStandard > 0 ? 'text-amber-900' : 'text-rose-600')}>
+                {eggGoalForecast.dailyNetProfitStandard > 0 ? '+' : ''}{formatCurrency(eggGoalForecast.dailyNetProfitStandard, sym)} / يوم
+              </p>
+              <p className="text-[11px] text-amber-800 mt-0.5">
+                {eggGoalForecast.daysToGoalStandard === 0
+                  ? 'تم بلوغ الهدف ✓'
+                  : eggGoalForecast.daysToGoalStandard !== null && eggGoalForecast.estimatedDateStandard
+                    ? `~${eggGoalForecast.daysToGoalStandard} يوم (${formatDate(eggGoalForecast.estimatedDateStandard)})`
+                    : 'يحتاج رفع نسبة الوضع'}
+              </p>
+            </div>
+            <div className="p-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200">
+              <p className="text-[11px] text-emerald-800 font-medium">
+                لو ارتفع الإنتاج إلى 60% ({eggGoalForecast.targetEggsAt60Pct} بيضة/يوم)
+              </p>
+              <p className="font-black text-emerald-800 mt-0.5">
+                {eggGoalForecast.dailyNetProfitAt60Pct > 0 ? '+' : ''}{formatCurrency(eggGoalForecast.dailyNetProfitAt60Pct, sym)} / يوم
+              </p>
+              <p className="text-[11px] text-emerald-700 mt-0.5">
+                {eggGoalForecast.daysToGoalAt60Pct === 0
+                  ? 'تم بلوغ الهدف ✓'
+                  : eggGoalForecast.daysToGoalAt60Pct !== null && eggGoalForecast.estimatedDateAt60Pct
+                    ? `~${eggGoalForecast.daysToGoalAt60Pct} يوم فقط (${formatDate(eggGoalForecast.estimatedDateAt60Pct)})`
+                    : '—'}
+              </p>
+            </div>
+          </div>
+
+          <p className="text-[11px] text-slate-500">
+            أساس التوقع التلقائي (آخر {eggGoalForecast.recentSampleDays} أيام مكتملة): متوسط البيع {formatNumber(eggGoalForecast.avgNetEggsPerDay)} بيضة/يوم • متوسط السعر {formatCurrency(eggGoalForecast.avgSellingPrice, sym)} • علف مسجّل {formatCurrency(eggGoalForecast.recordedDailyFeedCost, sym)}/يوم • علف قياسي {formatCurrency(eggGoalForecast.standardDailyFeedCost, sym)}/يوم.
+          </p>
         </div>
 
         {/* ملاحظات الشفافية وعزل مصاريف الكتاكيت والعلف العام */}

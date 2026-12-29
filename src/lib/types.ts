@@ -829,3 +829,34 @@ export const VACCINATION_RECORD_TYPE_LABELS: Record<VaccinationRecordType, strin
   vaccination: 'تلقيح / تحصين',
   treatment: 'علاج / فيتامينات',
 };
+
+// === حجوزات الكتاكيت المسبقة ===
+export type ChickReservationStatus = 'reserved' | 'confirmed' | 'delivered' | 'cancelled';
+
+export interface ChickReservation {
+  id?: number;
+  date: string;
+  customerName: string;
+  phone?: string | null;
+  city?: string | null;
+  customerId?: number | null;
+  incubatorBatchId?: number | null;
+  batchCode?: string | null;
+  expectedDate?: string | null;
+  quantity: number;
+  unitPrice: number;
+  totalAmount: number;
+  depositAmount: number;
+  status: ChickReservationStatus;
+  deliveredSaleId?: number | null;
+  notes?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export const CHICK_RESERVATION_STATUS_LABELS: Record<ChickReservationStatus, string> = {
+  reserved: 'محجوز (بانتظار عربون)',
+  confirmed: 'مؤكد بعربون',
+  delivered: 'تم التسليم والبيع',
+  cancelled: 'ملغى',
+};

@@ -32,6 +32,7 @@ const ALL_TABLES = [
   'CooperativeMeeting',
   'SystemLog',
   'VaccinationRecord',
+  'ChickReservation',
 ] as const;
 
 function sanitizeDateField(val: unknown): Date | undefined {
@@ -89,6 +90,7 @@ export async function GET(request: Request) {
       cooperativeMeetings,
       systemLogs,
       vaccinationRecords,
+      chickReservations,
     ] = await Promise.all([
       prisma.settings.findMany({ orderBy: { id: 'asc' } }),
       prisma.incubatorBatch.findMany({ orderBy: { id: 'asc' } }),
@@ -115,6 +117,7 @@ export async function GET(request: Request) {
       prisma.cooperativeMeeting.findMany({ orderBy: { id: 'asc' } }),
       prisma.systemLog.findMany({ orderBy: { id: 'asc' } }),
       prisma.vaccinationRecord.findMany({ orderBy: { id: 'asc' } }),
+      prisma.chickReservation.findMany({ orderBy: { id: 'asc' } }),
     ]);
 
     return NextResponse.json({
@@ -145,6 +148,7 @@ export async function GET(request: Request) {
       cooperativeMeetings,
       systemLogs,
       vaccinationRecords,
+      chickReservations,
     });
   } catch {
     return NextResponse.json({ error: 'تعذر تصدير النسخة الاحتياطية حالياً' }, { status: 500 });
@@ -242,6 +246,7 @@ export async function POST(request: Request) {
       await insertTable('cooperativeMeetings', () => tx.cooperativeMeeting.deleteMany({}), (rows) => tx.cooperativeMeeting.createMany({ data: rows }));
       await insertTable('systemLogs', () => tx.systemLog.deleteMany({}), (rows) => tx.systemLog.createMany({ data: rows }));
       await insertTable('vaccinationRecords', () => tx.vaccinationRecord.deleteMany({}), (rows) => tx.vaccinationRecord.createMany({ data: rows }));
+      await insertTable('chickReservations', () => tx.chickReservation.deleteMany({}), (rows) => tx.chickReservation.createMany({ data: rows }));
 
       // مزامنة تسلسل الأرقام التلقائية (SERIAL sequences) في PostgreSQL بعد استيراد المعرّفات
       for (const table of ALL_TABLES) {

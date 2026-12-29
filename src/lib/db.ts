@@ -28,6 +28,7 @@ import type {
   FlockMovement,
   VaccinationRecord,
   Alert,
+  ChickReservation,
 } from './types';
 import { db as localDexieDb } from './db-local';
 import { logSystemEvent } from './logger';
@@ -314,6 +315,7 @@ export const db = {
   flockMovements: createTableHandler<FlockMovement>('flockMovements'),
   vaccinationRecords: createTableHandler<VaccinationRecord>('vaccinationRecords'),
   alerts: createTableHandler<Alert>('alerts', localDexieDb.alerts),
+  chickReservations: createTableHandler<ChickReservation>('chickReservations'),
 };
 
 export async function getSettings(): Promise<Settings> {

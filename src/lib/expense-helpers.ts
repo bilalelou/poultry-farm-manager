@@ -1,4 +1,4 @@
-import type { Expense, FeedMovement, FeedStockType, Sale } from './types';
+import type { DailyProduction, Expense, FeedMovement, FeedStockType, Sale } from './types';
 
 export interface ExpenseSummary {
   totalAll: number;
@@ -273,6 +273,167 @@ export function computeEggProductionProfitSummary(
     profitPerEggSold: eggSalesCount > 0 ? round2(eggNetProfit / eggSalesCount) : null,
     marginPercent:
       eggSalesRevenue > 0 ? round2((eggNetProfit / eggSalesRevenue) * 100) : null,
+  };
+}
+
+export interface EggProfitGoalForecast {
+  targetProfit: number;
+  currentNetProfit: number;
+  remainingProfit: number;
+  progressPercent: number;
+  avgEggsPerDay: number;
+  avgNetEggsPerDay: number;
+  avgSellingPrice: number;
+  recentSampleDays: number;
+  dailyRevenueEstimate: number;
+  recordedDailyFeedCost: number;
+  standardDailyFeedCost: number;
+  dailyNetProfitRecorded: number;
+  dailyNetProfitStandard: number;
+  daysToGoalRecorded: number | null;
+  daysToGoalStandard: number | null;
+  estimatedDateRecorded: string | null;
+  estimatedDateStandard: string | null;
+  targetEggsAt60Pct: number;
+  dailyNetProfitAt60Pct: number;
+  daysToGoalAt60Pct: number | null;
+  estimatedDateAt60Pct: string | null;
+}
+
+function addIsoDaysUtc(isoDate: string, days: number): string {
+  const base = isoDate.slice(0, 10);
+  const dt = new Date(`${base}T00:00:00Z`);
+  if (isNaN(dt.getTime())) return base;
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return dt.toISOString().slice(0, 10);
+}
+
+/**
+ * حساب توقع الوصول إلى هدف ربح صافي من البيض (افتراضياً 500 د.م) بناءً على
+ * معدل الإنتاج الفعلي لآخر 7 أيام مكتملة ومتوسط سعر البيع ومصاريف العلف.
+ */
+export function computeEggProfitGoalForecast(params: {
+  targetProfit: number;
+  currentNetProfit: number;
+  productions: Pick<DailyProduction, 'date' | 'totalEggsCollected' | 'netSaleableEggs' | 'activeHenCount'>[];
+  eggSales: Pick<Sale, 'date' | 'type' | 'quantity' | 'unitType' | 'total'>[];
+  layerFeedExpenses: Pick<Expense, 'date' | 'total'>[];
+  activeHenCount: number;
+  fallbackEggPrice: number;
+  layerFeedPricePerKg?: number;
+  dailyLayerFeedGramsPerHen?: number;
+  todayIso?: string;
+}): EggProfitGoalForecast {
+  const targetProfit = Math.max(0, round2(Number(params.targetProfit) || 0));
+  const currentNetProfit = round2(Number(params.currentNetProfit) || 0);
+  const remainingProfit = Math.max(0, round2(targetProfit - currentNetProfit));
+  const progressPercent =
+    targetProfit > 0
+      ? Math.max(0, Math.min(100, round2((currentNetProfit / targetProfit) * 100)))
+      : 0;
+
+  const todayIso = (params.todayIso || new Date().toISOString().slice(0, 10)).slice(0, 10);
+
+  // استبعاد سجل اليوم الجزئي إذا توفرت 3 أيام سابقة على الأقل لتفادي تشويه المتوسط
+  const sortedProds = [...params.productions].sort((a, b) => a.date.localeCompare(b.date));
+  const completedProds = sortedProds.filter(p => p.date.slice(0, 10) < todayIso);
+  const baseSample = completedProds.length >= 3 ? completedProds : sortedProds;
+  const recent7 = baseSample.slice(-7);
+  const recentSampleDays = recent7.length;
+
+  const avgEggsPerDay =
+    recentSampleDays > 0
+      ? round2(recent7.reduce((s, p) => s + (Number(p.totalEggsCollected) || 0), 0) / recentSampleDays)
+      : 0;
+  const avgNetEggsPerDay =
+    recentSampleDays > 0
+      ? round2(recent7.reduce((s, p) => s + (Number(p.netSaleableEggs) || 0), 0) / recentSampleDays)
+      : 0;
+
+  // متوسط سعر البيع الفعلي من آخر 4 مبيعات بيض (أو كل مبيعات البيض)
+  const sortedEggSales = params.eggSales
+    .filter(s => s.type === 'eggs')
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const priceSample = sortedEggSales.slice(-4);
+  const sampleQty = priceSample.reduce(
+    (sum, s) => sum + (s.unitType === 'tray' ? (Number(s.quantity) || 0) * 30 : Number(s.quantity) || 0),
+    0
+  );
+  const sampleRev = priceSample.reduce((sum, s) => sum + (Number(s.total) || 0), 0);
+  const avgSellingPrice =
+    sampleQty > 0
+      ? round2(sampleRev / sampleQty)
+      : Math.max(0, round2(Number(params.fallbackEggPrice) || 2));
+
+  const dailyRevenueEstimate = round2(avgNetEggsPerDay * avgSellingPrice);
+
+  // متوسط مصروف علف البياض المسجل يومياً
+  let recordedDailyFeedCost = 0;
+  if (params.layerFeedExpenses.length > 0) {
+    const feedDates = params.layerFeedExpenses.map(e => e.date.slice(0, 10)).sort();
+    const firstMs = new Date(`${feedDates[0]}T00:00:00Z`).getTime();
+    const endMs = new Date(`${todayIso}T00:00:00Z`).getTime();
+    const spanDays =
+      !isNaN(firstMs) && !isNaN(endMs) && endMs >= firstMs
+        ? Math.max(1, Math.floor((endMs - firstMs) / 86400000) + 1)
+        : 1;
+    const totalFeed = params.layerFeedExpenses.reduce((s, e) => s + (Number(e.total) || 0), 0);
+    recordedDailyFeedCost = round2(totalFeed / spanDays);
+  }
+
+  // تكلفة العلف القياسية الكاملة حسب عدد الدجاج البياض
+  const hens =
+    params.activeHenCount > 0
+      ? params.activeHenCount
+      : recent7[recent7.length - 1]?.activeHenCount || 0;
+  const feedPrice = Number(params.layerFeedPricePerKg) > 0 ? Number(params.layerFeedPricePerKg) : 5;
+  const gramsPerHen =
+    Number(params.dailyLayerFeedGramsPerHen) > 0 ? Number(params.dailyLayerFeedGramsPerHen) : 100;
+  const standardDailyFeedCost = round2(((hens * gramsPerHen) / 1000) * feedPrice);
+
+  const dailyNetProfitRecorded = round2(dailyRevenueEstimate - recordedDailyFeedCost);
+  const dailyNetProfitStandard = round2(dailyRevenueEstimate - standardDailyFeedCost);
+
+  const calcDays = (dailyNet: number): number | null => {
+    if (remainingProfit <= 0) return 0;
+    if (dailyNet <= 0) return null;
+    return Math.ceil(remainingProfit / dailyNet);
+  };
+
+  const daysToGoalRecorded = calcDays(dailyNetProfitRecorded);
+  const daysToGoalStandard = calcDays(dailyNetProfitStandard);
+
+  // سيناريو تحسّن الإنتاج إلى 60%
+  const targetEggsAt60Pct = Math.max(0, Math.round(hens * 0.6));
+  const dailyRevAt60 = round2(targetEggsAt60Pct * avgSellingPrice);
+  const dailyNetProfitAt60Pct = round2(dailyRevAt60 - standardDailyFeedCost);
+  const daysToGoalAt60Pct = calcDays(dailyNetProfitAt60Pct);
+
+  return {
+    targetProfit,
+    currentNetProfit,
+    remainingProfit,
+    progressPercent,
+    avgEggsPerDay,
+    avgNetEggsPerDay,
+    avgSellingPrice,
+    recentSampleDays,
+    dailyRevenueEstimate,
+    recordedDailyFeedCost,
+    standardDailyFeedCost,
+    dailyNetProfitRecorded,
+    dailyNetProfitStandard,
+    daysToGoalRecorded,
+    daysToGoalStandard,
+    estimatedDateRecorded:
+      daysToGoalRecorded !== null ? addIsoDaysUtc(todayIso, daysToGoalRecorded) : null,
+    estimatedDateStandard:
+      daysToGoalStandard !== null ? addIsoDaysUtc(todayIso, daysToGoalStandard) : null,
+    targetEggsAt60Pct,
+    dailyNetProfitAt60Pct,
+    daysToGoalAt60Pct,
+    estimatedDateAt60Pct:
+      daysToGoalAt60Pct !== null ? addIsoDaysUtc(todayIso, daysToGoalAt60Pct) : null,
   };
 }
 

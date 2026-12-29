@@ -235,6 +235,12 @@ export async function GET(request: Request) {
         });
         return NextResponse.json(items);
       }
+      case 'chickReservations': {
+        const items = await prisma.chickReservation.findMany({
+          orderBy: [{ date: 'desc' }, { id: 'desc' }],
+        });
+        return NextResponse.json(items);
+      }
       default:
         return NextResponse.json({ error: 'Unknown resource' }, { status: 400 });
     }
@@ -396,6 +402,10 @@ export async function POST(request: Request) {
         const item = await prisma.alert.create({ data: body });
         return NextResponse.json(item);
       }
+      case 'chickReservations': {
+        const item = await prisma.chickReservation.create({ data: body });
+        return NextResponse.json(item);
+      }
       default:
         return NextResponse.json({ error: 'Unknown resource' }, { status: 400 });
     }
@@ -546,6 +556,10 @@ export async function PUT(request: Request) {
         const updated = await prisma.alert.update({ where: { id }, data: cleanData });
         return NextResponse.json(updated);
       }
+      case 'chickReservations': {
+        const updated = await prisma.chickReservation.update({ where: { id }, data: cleanData });
+        return NextResponse.json(updated);
+      }
       default:
         return NextResponse.json({ error: 'Unknown resource' }, { status: 400 });
     }
@@ -664,6 +678,7 @@ export async function DELETE(request: Request) {
         case 'flockMovements': await prisma.flockMovement.deleteMany({}); break;
         case 'vaccinationRecords': await prisma.vaccinationRecord.deleteMany({}); break;
         case 'alerts': await prisma.alert.deleteMany({}); break;
+        case 'chickReservations': await prisma.chickReservation.deleteMany({}); break;
         default:
           return NextResponse.json({ error: 'Unknown resource' }, { status: 400 });
       }
@@ -764,6 +779,10 @@ export async function DELETE(request: Request) {
       }
       case 'alerts': {
         await prisma.alert.delete({ where: { id } });
+        return NextResponse.json({ success: true });
+      }
+      case 'chickReservations': {
+        await prisma.chickReservation.delete({ where: { id } });
         return NextResponse.json({ success: true });
       }
       default:
